@@ -123,6 +123,7 @@
       authoredStyle: styles.authoredStyleObject(pageEl, styleRules),
       pseudoMaterialized,
       uncapturedText: elements.collectUncapturedTextElements(pageEl, candidates),
+      uncapturedPaint: elements.collectUncapturedPaintElements(pageEl, candidates),
       items: candidates.map((el, itemIndex) => collectItemSnapshot(el, itemIndex, pageIndex, pageEl, candidates, styleRules)),
     };
   }

@@ -17,7 +17,7 @@ const {
   placementForItem,
 } = require('./graphic-instructions');
 const { guideInstructionsFor, ensureItemLabels } = require('./guide-instructions');
-const { layerForModelItem, collectLayers } = require('./layer-instructions');
+const { layerForModelItem, collectLayers, layerRank } = require('./layer-instructions');
 const {
   tableRowsForInstruction,
   tableColumnWidthsForInstruction,
@@ -99,6 +99,7 @@ function semanticModelToInstructions(model, options = {}) {
     options,
     ensureSwatch: ensureInstructionSwatch,
   });
+  alignImplicitContainerLayers(model.pages, pages, model.styles || {});
   const layers = collectLayers([...pages, ...parentPages], options, model.layers || []);
   reportNestedLayerPaintOrderConflicts(model.pages, pages, layers, model.styles || {}, report);
 
@@ -135,6 +136,63 @@ function semanticModelToInstructions(model, options = {}) {
     warnings: model.warnings || [],
     report,
   };
+}
+
+// 未显式声明 data-id-layer 的自动捕获视觉容器（如包着 <img> 的白底卡片）：默认图层是 content(40)，
+// 但内部图片在 graphics(30)。把未声明图层的容器降到不高于其最低后代所在的图层（同层内由 zIndex 保证
+// 容器在子对象下方），既避免卡片底色盖住图片，又不放过作者显式标错图层时的 NESTED_LAYER_PAINT_ORDER_UNSUPPORTED。
+function alignImplicitContainerLayers(modelPages, instructionPages, styles) {
+  const instructionPageById = new Map((instructionPages || []).map((page) => [String(page.id), page]));
+  for (const modelPage of modelPages || []) {
+    const instructionPage = instructionPageById.get(String(modelPage.id));
+    if (!instructionPage) continue;
+    const modelItems = Array.isArray(modelPage.items) ? modelPage.items : [];
+    const modelById = new Map(modelItems.filter(Boolean).map((item) => [String(item.id), item]));
+    const instructionById = new Map((instructionPage.items || []).filter(Boolean).map((item) => [String(item.id), item]));
+    const decorationsByOwner = new Map();
+    for (const instruction of instructionPage.items || []) {
+      const id = String(instruction && instruction.id || '');
+      const match = id.match(/^(.+)-border-(?:top|right|bottom|left)$/);
+      if (!match) continue;
+      const list = decorationsByOwner.get(match[1]) || [];
+      list.push(instruction);
+      decorationsByOwner.set(match[1], list);
+    }
+    for (const descendantModel of modelItems) {
+      const descendantInstruction = descendantModel && instructionById.get(String(descendantModel.id));
+      if (!descendantInstruction) continue;
+      let ancestorId = descendantModel.structure && descendantModel.structure.parentId;
+      const visited = new Set();
+      while (ancestorId != null && !visited.has(String(ancestorId))) {
+        const key = String(ancestorId);
+        visited.add(key);
+        const ancestorModel = modelById.get(key);
+        if (!ancestorModel) break;
+        const ancestorInstruction = instructionById.get(key);
+        if (ancestorInstruction
+          && !hasExplicitLayerDeclaration(ancestorModel)
+          && instructionHasVisibleFill(ancestorInstruction, styles)
+          && boundsOverlap(ancestorInstruction.bounds, descendantInstruction.bounds)) {
+          const ancestorRank = layerRank(ancestorInstruction.layer);
+          const descendantRank = layerRank(descendantInstruction.layer);
+          if (descendantRank < ancestorRank) {
+            ancestorInstruction.layer = descendantInstruction.layer;
+            for (const decoration of decorationsByOwner.get(key) || []) {
+              decoration.layer = descendantInstruction.layer;
+            }
+          }
+        }
+        ancestorId = ancestorModel.structure && ancestorModel.structure.parentId;
+      }
+    }
+  }
+}
+
+function hasExplicitLayerDeclaration(modelItem) {
+  if (!modelItem) return false;
+  if (modelItem.layer) return true;
+  const attrs = modelItem.attributes || {};
+  return Boolean(attrs[HTML_DATA_ID_ATTRIBUTES.LAYER]);
 }
 
 function reportNestedLayerPaintOrderConflicts(modelPages, instructionPages, layers, styles, report) {

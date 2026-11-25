@@ -1208,6 +1208,120 @@ test('non-text items keep full edge checking', () => {
   assert.equal(warning.edges.includes('right'), true);
 });
 
+test('implicit painted container with child candidates skips bottom grid edge and passes grid-ignore down (#36)', () => {
+  const snapshot = snapshotWithPage({
+    attributes: {
+      'data-id-margin': '10mm',
+      'data-id-grid': '4x2',
+    },
+    items: [
+      {
+        id: 'card-container',
+        role: 'shape',
+        tagName: 'div',
+        classList: ['card'],
+        attributes: {},
+        documentOrder: 0,
+        boundsMm: { x: 10, y: 10, width: 25, height: 17.5 },
+      },
+      {
+        id: 'card-title',
+        role: 'text',
+        tagName: 'h3',
+        classList: [],
+        attributes: {},
+        documentOrder: 1,
+        ancestorCandidateIndexes: [0],
+        boundsMm: { x: 14, y: 14, width: 17, height: 6 },
+      },
+      {
+        id: 'ignored-container',
+        role: 'shape',
+        tagName: 'aside',
+        classList: ['dark-panel'],
+        attributes: { 'data-id-grid-ignore': '' },
+        documentOrder: 2,
+        boundsMm: { x: 13, y: 13, width: 20, height: 20 },
+      },
+      {
+        id: 'ignored-child',
+        role: 'text',
+        tagName: 'p',
+        classList: [],
+        attributes: {},
+        documentOrder: 3,
+        ancestorCandidateIndexes: [2],
+        boundsMm: { x: 15, y: 15, width: 15, height: 8 },
+      },
+    ],
+  });
+
+  const result = validateAuthoringRules(snapshot, { strict: true, gridTolerance: 0.5 });
+
+  assert.equal(result.valid, true, JSON.stringify(result.errors));
+  assert.equal(result.gridCheckedCount, 1);
+  assert.equal(result.gridIgnoredCount, 2);
+
+  // Content-sized container with no declared width skips right edge just like auto-width text;
+  // once it declares a width / grid span, right-edge drift is caught.
+  const autoSized = snapshotWithPage({
+    attributes: { 'data-id-margin': '10mm', 'data-id-grid': '4x2' },
+    items: [
+      {
+        id: 'auto-card',
+        role: 'shape',
+        tagName: 'div',
+        classList: ['card'],
+        attributes: {},
+        documentOrder: 0,
+        boundsMm: { x: 10, y: 10, width: 18, height: 12 },
+      },
+      {
+        id: 'auto-card-text',
+        role: 'text',
+        tagName: 'span',
+        classList: ['badge'],
+        attributes: {},
+        documentOrder: 1,
+        ancestorCandidateIndexes: [0],
+        boundsMm: { x: 10, y: 10, width: 18, height: 6 },
+      },
+    ],
+  });
+  assert.equal(validateAuthoringRules(autoSized, { strict: true, gridTolerance: 0.5 }).valid, true);
+  autoSized.pages[0].items[0].authoredStyle = { width: '18mm' };
+  const fixedSizedResult = validateAuthoringRules(autoSized, { strict: true, gridTolerance: 0.5 });
+  assert.equal(fixedSizedResult.valid, false);
+  assert.deepEqual(fixedSizedResult.errors[0].edges, ['right']);
+});
+
+test('validateAuthoringRules blocks uncaptured visible container paint (#36)', () => {
+  const snapshot = snapshotWithPage({
+    attributes: {
+      'data-id-margin': '10mm',
+      'data-id-grid': '4x2',
+    },
+    uncapturedPaint: [{
+      id: 'dark-fieldset',
+      tagName: 'fieldset',
+      classList: ['dark-box'],
+      sourcePath: 'fieldset:nth-of-type(1)',
+      hasBackground: true,
+      hasBorder: false,
+      backgroundColor: 'rgb(23, 24, 22)',
+    }],
+    items: [],
+  });
+
+  const result = validateAuthoringRules(snapshot);
+
+  assert.equal(result.valid, false);
+  const error = result.errors.find((entry) => entry.code === 'HTML_CONTAINER_PAINT_UNCAPTURED');
+  assert.ok(error);
+  assert.equal(error.itemId, 'dark-fieldset');
+  assert.match(error.suggestedFix, /data-id-role="container"/);
+});
+
 function snapshotWithPage(overrides = {}) {
   return {
     metadata: { source: 'inline.html' },
@@ -1221,6 +1335,7 @@ function snapshotWithPage(overrides = {}) {
       classList: ['page'],
       authoredStyle: overrides.authoredStyle || {},
       computedStyle: overrides.computedStyle || {},
+      uncapturedPaint: overrides.uncapturedPaint || [],
       items: overrides.items || [],
     }],
   };

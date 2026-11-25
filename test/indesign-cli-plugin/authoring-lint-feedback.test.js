@@ -110,9 +110,10 @@ test('html.authoring_lint 首条消息承载真实作者包的规模、分类与
     message,
   );
   // 首条定位后面要带得走的偏差：3mm/4mm 就是注入时推离网格线的量。
+  // #36 修复后第 2 页原本丢失的 9 个带底色/边框容器进入候选，末尾注入段落编号由 p2-el28 顺延为 p2-el37。
   assert.match(
     message,
-    /First issue at page-2 \/ p2-el28: Item edges do not align to the declared authoring grid: left at [\d.]+mm is 3mm right of the column line at [\d.]+mm; top at [\d.]+mm is 4mm below the row line at [\d.]+mm/,
+    /First issue at page-2 \/ p2-el37: Item edges do not align to the declared authoring grid: left at [\d.]+mm is 3mm right of the column line at [\d.]+mm; top at [\d.]+mm is 4mm below the row line at [\d.]+mm/,
   );
   assert.match(message, /Full report: .*authoring-lint-report\.json/);
 });
@@ -122,13 +123,13 @@ test('html.authoring_lint 的失败条目带着逐边偏移与可执行修法', 
   const packageDir = copyOffGridFixture('lint-feedback-grid-offsets');
   const response = callLint(packageDir, { format: 'full' });
 
-  const entry = response.error.details.errors.find((issue) => issue.itemId === 'p2-el28');
+  const entry = response.error.details.errors.find((issue) => issue.itemId === 'p2-el37');
   assert.ok(entry, JSON.stringify(response.error.details.errors));
   assert.deepEqual(entry.edges, ['left', 'top', 'right']);
   const left = entry.edgeOffsets.find((offset) => offset.edge === 'left');
   assert.equal(left.offsetMm, 3);
   assert.equal(typeof left.nearestLineMm, 'number');
-  assert.match(entry.suggestedFix, /^Move #p2-el28 left edge to [\d.]+mm \(-3mm\)/);
+  assert.match(entry.suggestedFix, /^Move #p2-el37 left edge to [\d.]+mm \(-3mm\)/);
   assert.match(entry.suggestedFix, /content inside a placed block is not checked/);
 });
 
@@ -144,26 +145,28 @@ test('2026-08-12 事故包在母元素规则下整体通过 strict 检查', () =
   assert.equal(response.data.warningCount, 0);
   assert.equal(response.data.normalizedCount, 23);
   // "0 errors"必须能被证明是"量过且都压住线"，不是"一条都没量"：
-  // 02/03/04 三页 15 个承担放置的块逐个被量、无一被跳过，75 个块内条目由块承担，
-  // 19 个条目整体豁免（01 页整页 data-id-grid-ignore），因此没有条目走逐条检查。
-  assert.equal(response.data.gridBlockCheckedCount, 15);
+  // 02/03/04 三页 15 个承担放置的块（#36 修复后其中 6 个带底色/边框的顶层 grid-item 容器
+  // 作为 item 走 gridCheckedCount，其余 9 个无边框包裹层走 gridBlockCheckedCount）逐个被量、
+  // 无一被跳过；88 个块内条目（含 13 个带底色/边框的子容器）由块承担；24 个条目整体豁免
+  // （01 页整页 data-id-grid-ignore，含 5 个新捕获的底色/边框容器）。
+  assert.equal(response.data.gridBlockCheckedCount, 9);
   assert.equal(response.data.gridBlockSkippedCount, 0);
-  assert.equal(response.data.gridShieldedCount, 75);
-  assert.equal(response.data.gridCheckedCount, 0);
-  assert.equal(response.data.gridIgnoredCount, 19);
+  assert.equal(response.data.gridShieldedCount, 88);
+  assert.equal(response.data.gridCheckedCount, 6);
+  assert.equal(response.data.gridIgnoredCount, 24);
   // 没有条目被 shouldCheckGrid 的其他规则挡掉（这个包里的 annotation/folio 段落
   // 都在承担放置的块内，先被 shielded 计走）。
   assert.equal(response.data.gridSkippedCount, 0);
   // 块级偏移单独一份：15 个块全部压住线，所以是 0；gridOffCount 也是 0。
   assert.equal(response.data.gridBlockOffCount, 0);
-  // 账要闭合：四类相加 = 这四页可映射条目总数 94（19 + 27 + 16 + 32）。
+  // 账要闭合：四类相加 = 这四页可映射条目总数 118（原本 94 + #36 新捕获的 24 个视觉容器）。
   // 这才是"0 errors 是量过的结果"的完整证据——不是某一类计数正好凑巧对上。
   assert.equal(
     response.data.gridCheckedCount
       + response.data.gridShieldedCount
       + response.data.gridIgnoredCount
       + response.data.gridSkippedCount,
-    94,
+    118,
   );
 });
 
@@ -189,9 +192,9 @@ test('承担放置的包裹层自己压不住线时由块级校验兜住', () =>
   assert.equal(entry.edgeOffsets.find((offset) => offset.edge === 'left').offsetMm, 3);
   assert.equal(entry.edgeOffsets.find((offset) => offset.edge === 'top').offsetMm, 4);
   // 块内段落归属这个块，自己不再被点名。
-  assert.deepEqual(entry.blockOf, ['p2-el28']);
+  assert.deepEqual(entry.blockOf, ['p2-el37']);
   assert.equal(entry.blockOfCount, 1);
-  assert.equal(errors.some((issue) => issue.itemId === 'p2-el28'), false);
+  assert.equal(errors.some((issue) => issue.itemId === 'p2-el37'), false);
   // 选择器路径不是 id，前面不加 #；修法也不能叫作者"再放到网格上"。
   assert.match(entry.suggestedFix, /^Move div:nth-of-type\(3\) left edge to [\d.]+mm \(-3mm\)/);
   assert.match(entry.suggestedFix, /this block already carries a grid placement/);

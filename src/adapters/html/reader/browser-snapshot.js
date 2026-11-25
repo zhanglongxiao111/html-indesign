@@ -131,6 +131,7 @@ function pageSnapshotToModel(pageInfo) {
     computedStyle: pageInfo.computedStyle || {},
     authoredStyle: pageInfo.authoredStyle || {},
     uncapturedText: pageInfo.uncapturedText || [],
+    uncapturedPaint: pageInfo.uncapturedPaint || [],
     pseudoMaterialized: pageInfo.pseudoMaterialized || [],
     mmPerPxX: round(widthMm / pageInfo.rectPx.width),
     mmPerPxY: round(heightMm / pageInfo.rectPx.height),

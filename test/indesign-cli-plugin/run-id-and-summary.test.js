@@ -88,11 +88,11 @@ test('默认 summary：失败返回体只含摘要字段，完整清单只在报
   assert.equal(details.firstErrors.length, 3);
   assert.equal(details.firstErrors[0].code, 'GRID_ALIGNMENT_OFF');
   assert.equal(details.firstErrors[0].pageId, 'page-2');
-  assert.match(details.firstErrors[0].suggestedFix, /^Move #p2-el28 left edge/);
+  assert.match(details.firstErrors[0].suggestedFix, /^Move #p2-el37 left edge/);
   assert.equal('edgeOffsets' in details.firstErrors[0], false, '逐边偏移明细留在报告里');
   // 归一化、豁免、降级与兼容审计只给计数，明细在报告里。
   assert.equal(details.normalizedCount, 23);
-  assert.equal(details.gridIgnoredCount, 19);
+  assert.equal(details.gridIgnoredCount, 24);
   assert.equal(details.gridObservedDowngradedCount, 0);
   assert.equal(details.gridObservedDowngraded, null);
   assert.equal(details.lintProfile, 'default');

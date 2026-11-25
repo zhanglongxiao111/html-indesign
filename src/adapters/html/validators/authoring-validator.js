@@ -15,6 +15,7 @@ const SEMANTIC_TOKEN_MISSING = 'SEMANTIC_TOKEN_MISSING';
 const GRAPHIC_ASSET_REFERENCE_MISSING = 'GRAPHIC_ASSET_REFERENCE_MISSING';
 const TEXT_CONTAINER_HAS_CHILD_OBJECTS = 'TEXT_CONTAINER_HAS_CHILD_OBJECTS';
 const HTML_TEXT_NOT_CONVERTIBLE = 'HTML_TEXT_NOT_CONVERTIBLE';
+const HTML_CONTAINER_PAINT_UNCAPTURED = 'HTML_CONTAINER_PAINT_UNCAPTURED';
 const TEXT_FIRST_LINE_CANNOT_FIT = 'TEXT_FIRST_LINE_CANNOT_FIT';
 const GRID_OBSERVED_DOWNGRADED = 'GRID_OBSERVED_DOWNGRADED';
 const ASSET_LAYER_LIST_INVALID = 'ASSET_LAYER_LIST_INVALID';
@@ -88,6 +89,14 @@ function validateAuthoringRules(snapshot, options = {}) {
     }
 
     const items = Array.isArray(page.items) ? page.items : [];
+    const itemsByOrder = new Map();
+    const containerOrderSet = new Set();
+    for (const item of items) {
+      if (item && item.documentOrder != null) itemsByOrder.set(item.documentOrder, item);
+      for (const ancestorOrder of Array.isArray(item && item.ancestorCandidateIndexes) ? item.ancestorCandidateIndexes : []) {
+        containerOrderSet.add(ancestorOrder);
+      }
+    }
     for (const issue of Array.isArray(page.uncapturedText) ? page.uncapturedText : []) {
       const itemId = issue.id || issue.sourcePath || null;
       const preview = String(issue.text || '').replace(/\s+/g, ' ').trim().slice(0, 20);
@@ -104,25 +113,40 @@ function validateAuthoringRules(snapshot, options = {}) {
         ...(preview ? { textPreview: preview } : {}),
       });
     }
+    for (const issue of Array.isArray(page.uncapturedPaint) ? page.uncapturedPaint : []) {
+      const itemId = issue.id || issue.sourcePath || null;
+      const paintKinds = [issue.hasBackground ? 'background' : null, issue.hasBorder ? 'border' : null].filter(Boolean).join('/');
+      errors.push({
+        ...message(
+          'error',
+          HTML_CONTAINER_PAINT_UNCAPTURED,
+          pageId,
+          itemId,
+          `Visible ${paintKinds || 'paint'} on <${issue.tagName || 'element'}> will not be compiled into InDesign.`,
+        ),
+        suggestedFix: `Add ${HTML_DATA_ID_ATTRIBUTES.OBJECT} ${HTML_DATA_ID_ATTRIBUTES.ROLE}="${ITEM_ROLE.CONTAINER}" to ${issue.id ? `#${issue.id}` : (issue.sourcePath || `<${issue.tagName || 'element'}>`)} so its ${paintKinds || 'paint'} is rendered behind its child objects.`,
+        ...(page && page.sourceFile ? { sourceFile: page.sourceFile } : {}),
+      });
+    }
     if (grid.valid && grid.lines) {
       items.forEach((item, itemIndex) => {
-        if (isGridIgnored(item)) {
+        if (isGridIgnored(item, itemsByOrder)) {
           gridIgnoredCount += 1;
           return;
         }
         // 豁免优先：豁免过的条目不再算进"被块挡住"，两个计数不能重叠。
-        if (isMappableItem(item) && isPlacedBlockContent(item)) {
+        if (isMappableItem(item) && isPlacedBlockContent(item, itemsByOrder)) {
           gridShieldedCount += 1;
           return;
         }
-        if (!shouldCheckGrid(item, page)) {
+        if (!shouldCheckGrid(item, page, itemsByOrder)) {
           // 只有可映射条目参与这本账：不可映射的节点从来不是网格检查的对象，
           // 把它们算进 skipped 只会让"跳过"这个数字失去意义。
           if (isMappableItem(item)) gridSkippedCount += 1;
           return;
         }
         gridCheckedCount += 1;
-        const edges = offGridEdges(item.boundsMm, grid.lines, gridTolerance, item);
+        const edges = offGridEdges(item.boundsMm, grid.lines, gridTolerance, item, containerOrderSet);
         if (!edges.length) return;
         const itemId = itemIdFor(item, itemIndex);
         const entry = {
@@ -144,7 +168,7 @@ function validateAuthoringRules(snapshot, options = {}) {
       // 母元素规则的另一半：块内内容不量，块本身必须有人量。承担放置的祖先节点
       // 多半是无边框的定位包裹层，永远不会成为 item，若不在这里收上来当条目报，
       // 整页网格检查就等于没跑。
-      responsibleBlocksFor(items).forEach(({ node, itemIds }) => {
+      responsibleBlocksFor(items, itemsByOrder).forEach(({ node, itemIds }) => {
         const bounds = node.boundsMm;
         // 旧快照的祖先节点没有几何：量不出来的块静默跳过，不拿"无法判断"充当错误。
         // 但跳过要留痕，否则"块级覆盖回落到零"和"块全都压住线"在报告里长得一样。
@@ -691,11 +715,11 @@ function pageHeight(page) {
   return Number(page && page.heightMm || 0);
 }
 
-function shouldCheckGrid(item, page) {
+function shouldCheckGrid(item, page, itemsByOrder) {
   if (!isMappableItem(item)) return false;
   const attrs = attributesFor(item);
-  if (isGridIgnored(item)) return false;
-  if (isPlacedBlockContent(item)) return false;
+  if (isGridIgnored(item, itemsByOrder)) return false;
+  if (isPlacedBlockContent(item, itemsByOrder)) return false;
   if (attributeValue(attrs, HTML_DATA_ID_ATTRIBUTES.ROLE) === ITEM_ROLE.ANNOTATION) return false;
   if (Array.isArray(item && item.ancestorCandidateIndexes) && item.ancestorCandidateIndexes.length) return false;
   if (attributeValue(attrs, HTML_DATA_ID_ATTRIBUTES.PARAGRAPH_STYLE) === 'folio') return false;
@@ -709,27 +733,38 @@ function shouldCheckGrid(item, page) {
   return hasFiniteBounds(bounds) && !coversWholePage(bounds, page);
 }
 
-function hasInheritedGridIgnore(item) {
-  return Array.isArray(item && item.sourceAncestorNodes)
-    && item.sourceAncestorNodes.some((ancestor) => (
-      attributeValue(attributesFor(ancestor), HTML_DATA_ID_ATTRIBUTES.GRID_IGNORE) != null
-    ));
+function ancestorCandidateItems(item, itemsByOrder) {
+  if (!itemsByOrder || !Array.isArray(item && item.ancestorCandidateIndexes)) return [];
+  return item.ancestorCandidateIndexes
+    .map((order) => itemsByOrder.get(order))
+    .filter(Boolean);
 }
 
-function isGridIgnored(item) {
+function hasInheritedGridIgnore(item, itemsByOrder) {
+  if (Array.isArray(item && item.sourceAncestorNodes)
+    && item.sourceAncestorNodes.some((ancestor) => (
+      attributeValue(attributesFor(ancestor), HTML_DATA_ID_ATTRIBUTES.GRID_IGNORE) != null
+    ))) return true;
+  return ancestorCandidateItems(item, itemsByOrder).some((ancestor) => (
+    attributeValue(attributesFor(ancestor), HTML_DATA_ID_ATTRIBUTES.GRID_IGNORE) != null
+  ));
+}
+
+function isGridIgnored(item, itemsByOrder) {
   if (!isMappableItem(item)) return false;
   return attributeValue(attributesFor(item), HTML_DATA_ID_ATTRIBUTES.GRID_IGNORE) != null
-    || hasInheritedGridIgnore(item);
+    || hasInheritedGridIgnore(item, itemsByOrder);
 }
 
 // Grid alignment is the placed block's responsibility: an element inside an
 // ancestor that carries grid placement (a card, a column, a header band) is
 // that block's content, and its own edges sit wherever the block's padding
 // puts them. Mappable ancestors are already excluded via ancestorCandidateIndexes;
-// this covers the borderless wrappers that only exist for positioning.
-function isPlacedBlockContent(item) {
-  return Array.isArray(item && item.sourceAncestorNodes)
-    && item.sourceAncestorNodes.some(isGridPlacedNode);
+// this covers both borderless positioning wrappers and painted container candidates.
+function isPlacedBlockContent(item, itemsByOrder) {
+  if (Array.isArray(item && item.sourceAncestorNodes)
+    && item.sourceAncestorNodes.some(isGridPlacedNode)) return true;
+  return ancestorCandidateItems(item, itemsByOrder).some(isGridPlacedNode);
 }
 
 function isGridPlacedNode(node) {
@@ -757,11 +792,11 @@ function responsibleBlockFor(item) {
 // 决策：块内只有 data-id-role="annotation" 或 folio 段落时，这个块照样要量。
 // 免检的是"条目自己的边缘"（注解与页码的位置由排版惯例决定，作者不逐条对齐），
 // 而块是作者亲手放上网格的东西，它压不住线仍然是作者能改、也该改的偏差。
-function responsibleBlocksFor(items) {
+function responsibleBlocksFor(items, itemsByOrder) {
   const blocks = new Map();
   items.forEach((item, itemIndex) => {
     if (!isMappableItem(item)) return;
-    if (isGridIgnored(item)) return;
+    if (isGridIgnored(item, itemsByOrder)) return;
     const node = responsibleBlockFor(item);
     if (!node) return;
     const key = blockKeyFor(node);
@@ -792,10 +827,10 @@ function blockLabelFor(node, bounds) {
   return `${(node && node.tagName) || 'block'}@${box.x},${box.y}mm`;
 }
 
-function offGridEdges(bounds, lines, tolerance, item) {
+function offGridEdges(bounds, lines, tolerance, item, containerOrderSet) {
   const vertical = lines && Array.isArray(lines.vertical) ? lines.vertical : [];
   const horizontal = lines && Array.isArray(lines.horizontal) ? lines.horizontal : [];
-  return offGridEntries(gridEdgesForItem(bounds, vertical, horizontal, item), tolerance);
+  return offGridEntries(gridEdgesForItem(bounds, vertical, horizontal, item, containerOrderSet), tolerance);
 }
 
 // 承担放置的块只查 left/top/right：块的高度随内容长，底边落在哪根线上不由作者
@@ -882,20 +917,22 @@ function edgeMoves(edges) {
     .map((entry) => `${entry.edge} edge to ${entry.nearestLineMm}mm (${entry.offsetMm > 0 ? '-' : '+'}${Math.abs(entry.offsetMm)}mm)`);
 }
 
-function gridEdgesForItem(bounds, vertical, horizontal, item) {
+function gridEdgesForItem(bounds, vertical, horizontal, item, containerOrderSet) {
   const role = String(item && item.role || '').toLowerCase();
   const authoredRole = String(attributeValue(attributesFor(item), HTML_DATA_ID_ATTRIBUTES.ROLE) || '').trim().toLowerCase();
+  const isContainerItem = authoredRole === ITEM_ROLE.CONTAINER
+    || Boolean(containerOrderSet && item && item.documentOrder != null && containerOrderSet.has(item.documentOrder));
   const edges = [
     ['left', Number(bounds.x), vertical],
     ['top', Number(bounds.y), horizontal],
   ];
-  // Auto-width text frames (no authored width or grid span) size to their
-  // content; their right edge cannot land on a grid line by construction,
-  // mirroring the existing bottom-edge exemption for content-grown text.
-  if (role !== ITEM_ROLE.TEXT || hasDeclaredWidth(item)) {
+  // Auto-width text frames and content-sized containers (no authored width or
+  // grid span) size to their content; their right edge cannot land on a grid
+  // line by construction, mirroring the bottom-edge exemption.
+  if ((role !== ITEM_ROLE.TEXT && !isContainerItem) || hasDeclaredWidth(item)) {
     edges.push(['right', Number(bounds.x) + Number(bounds.width), vertical]);
   }
-  if (role !== ITEM_ROLE.TEXT && role !== ITEM_ROLE.TABLE && authoredRole !== ITEM_ROLE.CONTAINER) {
+  if (role !== ITEM_ROLE.TEXT && role !== ITEM_ROLE.TABLE && !isContainerItem) {
     edges.push(['bottom', Number(bounds.y) + Number(bounds.height), horizontal]);
   }
   return edges;
@@ -998,6 +1035,7 @@ module.exports = {
   AUTHORING_LINT_PROFILE_NAMES,
   AUTHORING_MAPPABLE_ITEM_ROLE_VALUES,
   DEFAULT_AUTHORING_LINT_PROFILE,
+  HTML_CONTAINER_PAINT_UNCAPTURED,
   GRID_OBSERVED_DOWNGRADED,
   ASSET_LAYER_LIST_INVALID,
   ASSET_LAYER_LIST_DELIMITED,

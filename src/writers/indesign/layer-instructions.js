@@ -121,4 +121,5 @@ module.exports = {
   layerForModelItem,
   collectLayers,
   mappedLayerName,
+  layerRank,
 };

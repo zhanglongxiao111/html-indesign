@@ -1637,6 +1637,61 @@ test('semanticModelToInstructions converts manual placed content geometry to abs
   assert.deepEqual(graphic.contentBounds, { x: 70, y: 60, width: 320, height: 210 });
 });
 
+test('semanticModelToInstructions aligns implicit filled container layer below nested graphic without paint-order conflict (#36)', () => {
+  const model = {
+    kind: 'DocumentModel',
+    id: 'implicit-container-layer-deck',
+    unitMode: 'presentation',
+    coordinateUnit: 'pt',
+    labels: [],
+    parentPages: [],
+    pages: [{
+      id: 'p1',
+      width: 640,
+      height: 360,
+      items: [{
+        id: 'card-bg',
+        role: 'shape',
+        bounds: { x: 40, y: 40, width: 400, height: 260 },
+        zIndex: 0,
+        layer: null,
+        styleRefs: {},
+        visualStyle: { fillColor: '#171816' },
+        structure: { parentId: 'p1', order: 0, containerPolicy: 'group' },
+      }, {
+        id: 'card-img',
+        role: 'graphic',
+        bounds: { x: 60, y: 60, width: 360, height: 200 },
+        zIndex: 0.01,
+        layer: null,
+        sourceSelector: '#card-img',
+        styleRefs: {},
+        attributes: { src: './assets/photo.png' },
+        computedStyle: { objectFit: 'cover' },
+        structure: { parentId: 'card-bg', order: 1, containerPolicy: 'child' },
+      }],
+    }],
+    styles: {},
+    assets: [{
+      id: 'asset-photo',
+      src: './assets/photo.png',
+      kind: 'raster',
+      sourceSelector: '#card-img',
+      placement: { fit: 'cover' },
+    }],
+  };
+
+  const instructions = semanticModelToInstructions(model);
+  const conflicts = instructions.report.messages.filter((msg) => msg.code === 'NESTED_LAYER_PAINT_ORDER_UNSUPPORTED');
+  assert.deepEqual(conflicts, []);
+
+  const card = instructions.pages[0].items.find((item) => item.id === 'card-bg');
+  const img = instructions.pages[0].items.find((item) => item.id === 'card-img');
+  assert.equal(card.layer, 'graphics');
+  assert.equal(img.layer, 'graphics');
+  assert.ok(card.zIndex < img.zIndex);
+});
+
 function tableItem(id, bounds, widths) {
   return {
     id,

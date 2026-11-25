@@ -659,9 +659,18 @@
     return false;
   }
 
+  const BLOCK_CONTAINER_TAGS = [
+    'div', 'header', 'footer', 'aside', 'article', 'section', 'main', 'nav', 'figure', 'ul', 'ol', 'dl', 'blockquote',
+  ];
+
   function collectCandidateElements(pageEl) {
     const dataId = dataIdAttributes();
-    const candidates = Array.from(pageEl.querySelectorAll(`h1,h2,h3,h4,h5,h6,p,li,figcaption,hr,img,object,embed,svg,canvas,table,div,span,[${dataId.OBJECT}],[${dataId.PARAGRAPH_STYLE}]`))
+    const selector = [
+      'h1,h2,h3,h4,h5,h6,p,li,figcaption,hr,img,object,embed,svg,canvas,table,span',
+      BLOCK_CONTAINER_TAGS.join(','),
+      `[${dataId.OBJECT}],[${dataId.PARAGRAPH_STYLE}],[${dataId.ROLE}]`,
+    ].join(',');
+    const candidates = Array.from(pageEl.querySelectorAll(selector))
       .filter((el) => !el.hasAttribute(dataId.IGNORE))
       .filter((el) => !isObjectFallbackPreview(el))
       .filter(isCandidateElement)
@@ -673,6 +682,43 @@
       .filter((el) => el.tagName.toLowerCase() === 'table' || !el.closest('table'))
       .filter((el) => !isTextFrameParagraph(el));
     return candidates.filter((el) => !isRedundantTextContainer(el, candidates));
+  }
+
+  function collectUncapturedPaintElements(pageEl, candidates) {
+    const dataId = dataIdAttributes();
+    const lookup = getCandidateLookup(candidates);
+    const candidateSet = lookup ? lookup.indexMap : new Set(candidates || []);
+    return Array.from(pageEl.querySelectorAll('*')).filter((el) => {
+      const tagName = String(el.tagName || '').toLowerCase();
+      if (['script', 'style', 'template', 'noscript', 'br', 'hr'].includes(tagName)) return false;
+      if (el.closest(`[${dataId.IGNORE}]`)) return false;
+      if (candidateSet.has(el)) return false;
+      if (tagName !== 'table' && el.closest('table')) return false;
+      if (tagName !== 'svg' && el.closest('svg')) return false;
+      if (isObjectFallbackPreview(el) || isTextFrameParagraph(el)) return false;
+      if (isInlineSourceElement(el) || hasTextCoveringAncestor(el)) return false;
+      const contentChildren = Array.from(el.children || [])
+        .filter((child) => !child.hasAttribute(dataId.IGNORE));
+      if (contentChildren.length === 1 && isNaturalSingleAssetFrame(el, contentChildren[0])) return false;
+      const rect = el.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return false;
+      const style = getComputedStyle(el);
+      const display = String(style && style.display || '').trim().toLowerCase();
+      if (!display || display === 'none' || display === 'contents' || display === 'inline') return false;
+      if (style.visibility === 'hidden' || style.visibility === 'collapse') return false;
+      return hasVisibleBackground(style) || hasVisibleCssBorder(style);
+    }).map((el) => {
+      const style = getComputedStyle(el);
+      return {
+        id: el.id || el.getAttribute('data-id') || null,
+        tagName: el.tagName.toLowerCase(),
+        classList: classList(el),
+        sourcePath: sourcePathFor(el, pageEl),
+        hasBackground: hasVisibleBackground(style),
+        hasBorder: hasVisibleCssBorder(style),
+        backgroundColor: hasVisibleBackground(style) ? (style.backgroundColor || '') : '',
+      };
+    });
   }
 
   function collectUncapturedTextElements(pageEl, candidates) {
@@ -884,7 +930,7 @@
   }
 
   function isCandidateElement(el) {
-    return isSemanticCandidate(el) || isPaintOnlyCandidate(el);
+    return isSemanticCandidate(el) || isPaintOnlyCandidate(el) || isPaintedContainerCandidate(el);
   }
 
   function isSemanticCandidate(el) {
@@ -895,7 +941,8 @@
       || isParagraphTextFrame(el)
       || ['hr', 'img', 'object', 'embed', 'svg', 'canvas', 'table'].includes(tagName)
       || el.hasAttribute(dataId.OBJECT)
-      || el.hasAttribute(dataId.PARAGRAPH_STYLE);
+      || el.hasAttribute(dataId.PARAGRAPH_STYLE)
+      || el.hasAttribute(dataId.ROLE);
   }
 
   function isPaintOnlyCandidate(el) {
@@ -903,6 +950,27 @@
     const rect = el.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return false;
     const style = getComputedStyle(el);
+    return hasElementVisiblePaint(el, style);
+  }
+
+  // 带子元素的自然块级容器（卡片、色块面板、带边框分区等）即使没有显式写 data-id-object /
+  // data-id-role="container"，只要自身有可见背景或边框，也必须作为底层容器对象编译进 InDesign，
+  // 避免浏览器深色底白字在 InDesign 里底色丢失变成浅底白字（#36）。
+  function isPaintedContainerCandidate(el) {
+    if (!el || el.nodeType !== 1) return false;
+    if (isInlineSourceElement(el)) return false;
+    if (hasTextCoveringAncestor(el)) return false;
+    if (!sourceText(el).trim() && !(el.children && el.children.length)) return false;
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return false;
+    const style = getComputedStyle(el);
+    const display = String(style && style.display || '').trim().toLowerCase();
+    if (!display || display === 'none' || display === 'contents' || display === 'inline') return false;
+    if (style.visibility === 'hidden' || style.visibility === 'collapse') return false;
+    return hasElementVisiblePaint(el, style);
+  }
+
+  function hasElementVisiblePaint(el, style) {
     return hasVisibleBackground(style)
       || hasVisibleCssBorder(style)
       || Boolean(pseudoPaint(el, '::before'))
@@ -998,6 +1066,7 @@
     unsupportedFor,
     collectCandidateElements,
     collectUncapturedTextElements,
+    collectUncapturedPaintElements,
     isNaturalTextElement,
     textRunsFor,
     tableRowsFor,
