@@ -1,6 +1,6 @@
 {
   "name": "@sa/html-indesign",
-  "version": "0.2.16",
+  "version": "0.2.17",
   "description": "Sa fixed semantic HTML and InDesign bidirectional translation plugin",
   "main": "index.js",
   "files": [
