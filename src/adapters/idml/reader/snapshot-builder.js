@@ -13,17 +13,25 @@ const {
   parseBoundsAttribute,
   boundsOfPoints,
   rectCorners,
+  cubicCurveExtremaPoints,
 } = require('./geometry');
-const { createFieldContext, itemFields, styleRecords } = require('./item-fields');
-const { linkInfo, placedAssetFor, GRAPHIC_TAGS: ASSET_GRAPHIC_TAGS } = require('./assets');
+const { createFieldContext, itemFields, styleRecords, detectUnsupportedFeatures, readDeclaredFonts } = require('./item-fields');
+const { firstGraphic, linkInfo, placedAssetFor, GRAPHIC_TAGS: ASSET_GRAPHIC_TAGS } = require('./assets');
 
 const PAGE_ITEM_TAGS = new Set(['Rectangle', 'Oval', 'Polygon', 'GraphicLine', 'TextFrame', 'Group', 'Button', 'MultiStateObject']);
 const GRAPHIC_TAGS = new Set(['Image', 'PDF', 'EPS', 'SVG', 'ImportedPage', 'WMF', 'PICT']);
 const PROTOCOL_LABEL_KEY = 'html_indesign';
+// Spread / MasterSpread 中的 XMP 元数据与内嵌图片二进制文本体积可达数百 MB，解析时直接跳过。
+const SPREAD_SKIP_TAGS = new Set(['MetadataPacketPreference', 'Contents']);
 
 function buildSnapshot(pkg, options = {}) {
-  const warnings = [...pkg.warnings];
-  const context = createContext(pkg, warnings, options);
+  const context = createContext(pkg, options);
+  const parentPages = readParentPages(context);
+  const pages = readPages(context);
+  const styles = styleRecords(context.fields, readLabels);
+
+  const warnings = [...pkg.warnings, ...context.featureWarnings];
+  for (const note of context.fields.notes) warnings.push({ ...note, source: 'idml-reader' });
 
   const snapshot = {
     metadata: {
@@ -39,9 +47,9 @@ function buildSnapshot(pkg, options = {}) {
       name: options.documentName || (options.sourceDocument ? path.basename(options.sourceDocument) : ''),
       labels: readLabels(pkg.designmap),
     },
-    parentPages: readParentPages(context),
-    pages: readPages(context),
-    styles: styleRecords(context.fields, readLabels),
+    parentPages,
+    pages,
+    styles,
     layers: context.layers.map((layer) => ({
       name: layer.name,
       index: layer.index,
@@ -52,11 +60,21 @@ function buildSnapshot(pkg, options = {}) {
     })),
     assets: context.assetLinks.map((link) => ({ name: link.name, path: link.path, status: link.status })),
   };
-  for (const note of context.fields.notes) warnings.push({ ...note, source: 'idml-reader' });
-  return { snapshot, warnings };
+
+  const meta = {
+    inputSha256: pkg.inputSha256,
+    spreads: context.spreadMeta,
+    pages: context.pageMeta,
+    masters: context.masterMeta,
+    linksByItemId: context.linksByItemId,
+    declaredFonts: readDeclaredFonts(context.fields.fontsRoot),
+    usedFonts: [...context.usedFonts.values()],
+    threadedContinuationIds: [...context.threadedContinuationIds],
+  };
+  return { snapshot, warnings, meta };
 }
 
-function createContext(pkg, warnings, options) {
+function createContext(pkg, options) {
   // designmap 里图层按「底 → 顶」排列；InDesign doc.layers 下标 0 是最上层。
   const layerElements = childElements(pkg.designmap, 'Layer');
   const layers = layerElements.slice().reverse().map((element, index) => ({
@@ -70,12 +88,11 @@ function createContext(pkg, warnings, options) {
   }));
   const layerBySelf = new Map(layers.map((layer) => [layer.self, layer]));
   const masterSpreads = pkg.packageSources('idPkg:MasterSpread')
-    .map((src) => pkg.unwrap(pkg.part(src), 'MasterSpread'))
+    .map((src) => pkg.unwrap(pkg.part(src, { cache: false, skipTags: SPREAD_SKIP_TAGS }), 'MasterSpread'))
     .filter(Boolean);
   const masterBySelf = new Map(masterSpreads.map((master) => [master.attrs.Self, master]));
   return {
     pkg,
-    warnings,
     options,
     layers,
     layerBySelf,
@@ -83,6 +100,13 @@ function createContext(pkg, warnings, options) {
     masterBySelf,
     fields: createFieldContext(pkg, options),
     assetLinks: [],
+    featureWarnings: [],
+    spreadMeta: [],
+    pageMeta: [],
+    masterMeta: {},
+    linksByItemId: {},
+    usedFonts: new Map(),
+    threadedContinuationIds: new Set(),
   };
 }
 
@@ -90,13 +114,25 @@ function createContext(pkg, warnings, options) {
 
 function readPages(context) {
   const out = [];
+  let spreadIndex = 0;
   for (const src of context.pkg.packageSources('idPkg:Spread')) {
-    const spread = context.pkg.unwrap(context.pkg.part(src), 'Spread');
+    const spread = context.pkg.unwrap(context.pkg.part(src, { cache: false, skipTags: SPREAD_SKIP_TAGS }), 'Spread');
     if (!spread) continue;
     const spreadInfo = readSpread(spread, context, { master: false });
-    for (const page of spreadInfo.pages) {
-      out.push(serializePage(page, out.length, spreadInfo, context));
-    }
+    const spreadPageNos = [];
+    spreadInfo.pages.forEach((page, pageIndexInSpread) => {
+      const pageIndex = out.length;
+      const pageNo = pageIndex + 1;
+      spreadPageNos.push(pageNo);
+      const serialized = serializePage(page, pageIndex, spreadInfo, context, { spreadIndex, pageIndexInSpread, pageNo });
+      out.push(serialized);
+    });
+    context.spreadMeta.push({
+      index: spreadIndex,
+      id: spreadInfo.id,
+      pageNos: spreadPageNos,
+    });
+    spreadIndex += 1;
   }
   return out;
 }
@@ -105,19 +141,53 @@ function readParentPages(context) {
   return context.masterSpreads.map((master) => {
     const spreadInfo = readSpread(master, context, { master: true });
     const firstPage = spreadInfo.pages[0] || null;
+    const masterSelf = master.attrs.Self || '';
+    const masterDisplayName = master.attrs.Name || '';
+    const appliedMasterSelf = firstPage && firstPage.element.attrs.AppliedMaster && firstPage.element.attrs.AppliedMaster !== 'n'
+      ? firstPage.element.attrs.AppliedMaster
+      : null;
     const items = [];
-    for (const page of spreadInfo.pages) {
+    const masterPagesMeta = [];
+    spreadInfo.pages.forEach((page, pageIndexInSpread) => {
+      const pageTopItems = [];
+      const pageAuditItems = [];
       const top = page.topEntries;
+      const pageCtx = { masterName: masterDisplayName, masterSelf };
       top.forEach((entry, k) => {
         if (!entry.reversible) return;
-        items.push(serializeItem(entry, context, {
+        const serialized = serializeItem(entry, context, {
           page,
           zIndex: topZIndex(entry, k, top.length, context),
+          pageContext: pageCtx,
+          linkKeyPrefix: `master:${masterSelf}:`,
+        });
+        items.push(serialized);
+        pageTopItems.push(serialized);
+      });
+      page.allEntries.forEach((entry, rawIdx) => {
+        if (!entry.reversible) return;
+        pageAuditItems.push(serializeItem(entry, context, {
+          page,
+          zIndex: rawZIndex(entry, rawIdx, page.allEntries.length, context),
+          pageContext: null,
+          linkKeyPrefix: `master:${masterSelf}:`,
         }));
       });
-    }
+      masterPagesMeta.push({
+        pageIndex: pageIndexInSpread,
+        bounds: pageBounds(page),
+        items: pageTopItems,
+        auditItems: pageAuditItems,
+      });
+    });
+    context.masterMeta[masterSelf] = {
+      self: masterSelf,
+      name: masterDisplayName,
+      appliedMasterSelf,
+      pages: masterPagesMeta,
+    };
     return {
-      name: master.attrs.Name || '',
+      name: masterDisplayName,
       labels: readLabels(master),
       appliedParentPageName: firstPage ? masterName(firstPage.element.attrs.AppliedMaster, context) : null,
       bounds: firstPage ? pageBounds(firstPage) : null,
@@ -127,30 +197,64 @@ function readParentPages(context) {
   });
 }
 
-function serializePage(page, index, spreadInfo, context) {
+function serializePage(page, index, spreadInfo, context, metaInfo = {}) {
+  const pageLabel = page.element.attrs.Name || `page-${index + 1}`;
+  const pageNo = metaInfo.pageNo || (index + 1);
+  const pageContext = { pageNo, pageLabel };
   const top = page.topEntries;
   const items = [];
   top.forEach((entry, k) => {
     if (!entry.reversible) return;
-    items.push(serializeItem(entry, context, { page, zIndex: topZIndex(entry, k, top.length, context) }));
+    items.push(serializeItem(entry, context, { page, zIndex: topZIndex(entry, k, top.length, context), pageContext }));
   });
+  // 为避免对同一个对象重复记 featureWarnings，仅在 allEntries 遍历中扫描一次（包含组内子对象）。
+  const seenAuditIds = new Set(top.map((entry) => entry.id));
   const auditItems = page.allEntries
     .filter((entry) => entry.reversible)
     .map((entry) => serializeItem(entry, context, {
       page,
       zIndex: rawZIndex(entry, page.allEntries.indexOf(entry), page.allEntries.length, context),
+      pageContext: seenAuditIds.has(entry.id) ? null : pageContext,
     }));
+  const bounds = pageBounds(page);
+  const appliedMasterSelf = page.element.attrs.AppliedMaster && page.element.attrs.AppliedMaster !== 'n'
+    ? page.element.attrs.AppliedMaster
+    : null;
+  const appliedParentPageName = masterName(page.element.attrs.AppliedMaster, context);
+  context.pageMeta.push({
+    pageNo,
+    pageLabel,
+    spreadIndex: metaInfo.spreadIndex || 0,
+    spreadId: spreadInfo.id,
+    pageIndexInSpread: metaInfo.pageIndexInSpread || 0,
+    width: bounds.width,
+    height: bounds.height,
+    appliedMasterSelf,
+    appliedMasterName: appliedParentPageName,
+    overrideIds: parseOverrideIds(page.element.attrs.OverrideList),
+  });
   return {
-    id: page.element.attrs.Name || `page-${index + 1}`,
+    id: pageLabel,
     index,
     labels: readLabels(page.element),
-    appliedParentPageName: masterName(page.element.attrs.AppliedMaster, context),
-    bounds: pageBounds(page),
+    appliedParentPageName,
+    bounds,
     margins: pageMargins(page.element),
     guides: childElements(page.element, 'Guide').map(serializeGuide),
     items,
     auditItems,
   };
+}
+
+function parseOverrideIds(raw) {
+  if (!raw) return [];
+  // IDML Page/@OverrideList 为成对序列：「母版对象Self 页面覆盖对象Self(或n表示隐藏)」。
+  const tokens = String(raw).trim().split(/\s+/).filter(Boolean);
+  const out = [];
+  for (let i = 0; i < tokens.length; i += 2) {
+    if (tokens[i] && tokens[i] !== 'n') out.push(selfToId(tokens[i]));
+  }
+  return out;
 }
 
 function masterName(self, context) {
@@ -204,7 +308,8 @@ function readSpread(spread, context, { master }) {
     .sort((a, b) => (master ? 0 : (layerIndex(b.layer) - layerIndex(a.layer))) || (b.xmlIndex - a.xmlIndex));
   for (const { element } of ordered) {
     const entry = buildEntry(element, IDENTITY, null, spreadInfo, context, null);
-    const page = assignPage(entry.spreadBounds, pages);
+    // 母版跨页的粘贴板对象也归入母版（HI.reverseParentPageItems 读 masterSpread.allPageItems）。
+    const page = assignPage(entry.spreadBounds, pages) || (master ? pages[0] : null);
     if (!page) continue;
     page.topEntries.push(entry);
     collectAll(entry, page.allEntries);
@@ -219,8 +324,9 @@ function layerIndex(layer) {
 function buildEntry(element, parentMatrix, parentEntry, spreadInfo, context, inheritedLayer) {
   const matrix = multiply(parentMatrix, parseMatrix(element.attrs.ItemTransform));
   const layer = context.layerBySelf.get(element.attrs.ItemLayer) || inheritedLayer || null;
-  const localPoints = GRAPHIC_TAGS.has(element.name) ? graphicCorners(element) : pathAnchors(element);
-  const spreadPoints = localPoints.map((point) => transformPoint(matrix, point.x, point.y));
+  const spreadPoints = GRAPHIC_TAGS.has(element.name)
+    ? graphicCorners(element).map((point) => transformPoint(matrix, point.x, point.y))
+    : pathSpreadPoints(element, matrix);
   const entry = {
     element,
     tag: element.name,
@@ -242,6 +348,22 @@ function buildEntry(element, parentMatrix, parentEntry, spreadInfo, context, inh
   const childTags = childElements(element).filter((child) => PAGE_ITEM_TAGS.has(child.name) || GRAPHIC_TAGS.has(child.name));
   for (const child of childTags.slice().reverse()) {
     entry.children.push(buildEntry(child, matrix, entry, spreadInfo, context, layer));
+  }
+  // 编组（Group）自身没有 PathGeometry，外框为所有子对象的包围盒。
+  if (!entry.spreadBounds && entry.children.length) {
+    const childCorners = [];
+    for (const child of entry.children) {
+      if (!child.spreadBounds) continue;
+      const b = child.spreadBounds;
+      childCorners.push(
+        { x: b.x, y: b.y },
+        { x: b.x + b.width, y: b.y },
+        { x: b.x + b.width, y: b.y + b.height },
+        { x: b.x, y: b.y + b.height },
+      );
+    }
+    entry.spreadPoints = childCorners;
+    entry.spreadBounds = boundsOfPoints(childCorners);
   }
   return entry;
 }
@@ -279,19 +401,43 @@ function isReversible(entry) {
   return true;
 }
 
-function pathAnchors(element) {
+function pathSpreadPoints(element, matrix) {
   const geometry = findPath(element, ['Properties', 'PathGeometry']);
   if (!geometry) return [];
   const points = [];
   for (const pathType of childElements(geometry, 'GeometryPathType')) {
     const array = firstChild(pathType, 'PathPointArray');
     if (!array) continue;
+    const raw = [];
     for (const point of childElements(array, 'PathPointType')) {
       const anchor = parsePointAttr(point.attrs.Anchor);
-      if (anchor) points.push(anchor);
+      if (!anchor) continue;
+      const left = parsePointAttr(point.attrs.LeftDirection) || anchor;
+      const right = parsePointAttr(point.attrs.RightDirection) || anchor;
+      raw.push({
+        anchor: transformPoint(matrix, anchor.x, anchor.y),
+        left: transformPoint(matrix, left.x, left.y),
+        right: transformPoint(matrix, right.x, right.y),
+      });
+    }
+    const closed = pathType.attrs.PathOpen === 'false';
+    for (let index = 0; index < raw.length; index += 1) {
+      const current = raw[index];
+      points.push(current.anchor);
+      const next = index + 1 < raw.length ? raw[index + 1] : (closed && raw.length > 1 ? raw[0] : null);
+      if (!next) continue;
+      if (!samePt(current.right, current.anchor) || !samePt(next.left, next.anchor)) {
+        for (const ext of cubicCurveExtremaPoints(current.anchor, current.right, next.left, next.anchor)) {
+          points.push(ext);
+        }
+      }
     }
   }
   return points;
+}
+
+function samePt(a, b) {
+  return Math.abs(a.x - b.x) < 1e-9 && Math.abs(a.y - b.y) < 1e-9;
 }
 
 function graphicCorners(element) {
@@ -316,12 +462,45 @@ function entryPageBounds(entry, page) {
   return boundsOfPoints(pagePoints) || { x: 0, y: 0, width: 0, height: 0 };
 }
 
-function serializeItem(entry, context, { page, zIndex }) {
+function serializeItem(entry, context, { page, zIndex, pageContext = null, linkKeyPrefix = '' }) {
   const bounds = entryPageBounds(entry, page);
   const extension = itemFields(entry, context.fields, { page, bounds });
   const placedAsset = ASSET_GRAPHIC_TAGS.has(entry.tag)
     ? null
     : placedAssetFor(entry, bounds, (graphic) => entryPageBounds(graphic, page));
+
+  // 记录预览清单所需的原始 LinkResourceURI（保留原文不改写）与字体使用记录。
+  if (placedAsset && entry.tag !== 'Group') {
+    const graphic = firstGraphic(entry);
+    const link = graphic ? linkInfo(graphic.element) : null;
+    if (link) {
+      context.linksByItemId[`${linkKeyPrefix}${entry.id}`] = {
+        linkResourceUri: link.uri,
+        fileName: link.name,
+        graphicType: placedAsset.graphicType,
+        imageTypeName: placedAsset.imageTypeName,
+        frameBounds: bounds,
+        contentBounds: placedAsset.bounds,
+        cropped: placedAsset.cropped,
+        pdfPageNumber: placedAsset.placement && placedAsset.placement.pageNumber != null
+          ? placedAsset.placement.pageNumber
+          : null,
+        storedState: link.status,
+      };
+    }
+  }
+  if (pageContext) {
+    const textFields = entry.tag === 'TextFrame'
+      ? { story: context.fields.text.story(entry.element.attrs.ParentStory) }
+      : null;
+    for (const warning of detectUnsupportedFeatures(entry, context.fields, pageContext, textFields)) {
+      context.featureWarnings.push(warning);
+    }
+    if (entry.tag === 'TextFrame' && entry.element.attrs.PreviousTextFrame && entry.element.attrs.PreviousTextFrame !== 'n') {
+      context.threadedContinuationIds.add(entry.id);
+    }
+    recordUsedFonts(context, extension, pageContext);
+  }
   return {
     id: entry.id,
     type: itemType(entry),
@@ -352,7 +531,36 @@ function serializeItem(entry, context, { page, zIndex }) {
   };
 }
 
+function recordUsedFonts(context, extension, pageContext) {
+  const add = (ts) => {
+    if (!ts || !ts.fontFamily) return;
+    const family = ts.fontFamily;
+    let rec = context.usedFonts.get(family);
+    if (!rec) {
+      rec = { family, styles: new Set(), pageNos: new Set() };
+      context.usedFonts.set(family, rec);
+    }
+    if (ts.fontStyleName) rec.styles.add(ts.fontStyleName);
+    if (pageContext && pageContext.pageNo != null) rec.pageNos.add(pageContext.pageNo);
+  };
+  add(extension.textStyle);
+  for (const run of extension.textRuns || []) add(run && run.textStyle);
+  if (extension.table && Array.isArray(extension.table.rows)) {
+    for (const row of extension.table.rows) {
+      for (const cell of row.cells || []) {
+        add(cell && cell.textStyle);
+        for (const run of cell && cell.runs || []) add(run && run.textStyle);
+      }
+    }
+  }
+}
+
 function itemType(entry) {
+  if (entry.tag === 'TextFrame' || entry.tag === 'GraphicLine' || entry.tag === 'Oval'
+    || entry.tag === 'Rectangle' || entry.tag === 'Polygon') {
+    return entry.tag;
+  }
+  if (!GRAPHIC_TAGS.has(entry.tag) && firstGraphic(entry)) return 'GraphicFrame';
   return entry.tag;
 }
 

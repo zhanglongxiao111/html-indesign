@@ -6,8 +6,9 @@ const ENTITY = /&(#x[0-9a-fA-F]+|#[0-9]+|amp|lt|gt|quot|apos);/g;
 const NAMED_ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
 const ATTRIBUTE = /([^\s=/>]+)\s*=\s*("([^"]*)"|'([^']*)')/g;
 
-function parseXml(source) {
+function parseXml(source, options = {}) {
   const text = typeof source === 'string' ? source : String(source);
+  const skipTags = options && options.skipTags instanceof Set ? options.skipTags : null;
   const root = { name: '#document', attrs: {}, children: [], parent: null };
   const stack = [root];
   let index = text.charCodeAt(0) === 0xfeff ? 1 : 0;
@@ -58,9 +59,15 @@ function parseXml(source) {
       const body = text.slice(lt + 1, selfClosing ? end - 1 : end);
       const nameMatch = /^[^\s/>]+/.exec(body);
       if (!nameMatch) throw xmlError('Invalid start tag', lt);
+      const tagName = nameMatch[0];
+      // 跳过内嵌图片/XMP 等巨型载荷节点，避免 200MB 级 IDML 把内存撑爆。
+      if (skipTags && skipTags.has(tagName)) {
+        index = selfClosing ? end + 1 : skipElementBody(text, tagName, end + 1);
+        continue;
+      }
       const element = {
-        name: nameMatch[0],
-        attrs: parseAttributes(body.slice(nameMatch[0].length)),
+        name: tagName,
+        attrs: parseAttributes(body.slice(tagName.length)),
         children: [],
         parent: stack[stack.length - 1],
       };
@@ -74,6 +81,39 @@ function parseXml(source) {
   if (!documentElement) throw xmlError('Missing root element', 0);
   documentElement.parent = null;
   return documentElement;
+}
+
+function skipElementBody(text, tagName, from) {
+  const closeToken = `</${tagName}>`;
+  const openPrefix = `<${tagName}`;
+  let depth = 1;
+  let pos = from;
+  while (depth > 0) {
+    const nextClose = text.indexOf(closeToken, pos);
+    if (nextClose < 0) throw xmlError(`Unclosed skipped element <${tagName}>`, from);
+    // 跳过 CDATA，防止内嵌二进制/XMP 文本中出现伪结束标签。
+    const nextCdata = text.indexOf('<![CDATA[', pos);
+    if (nextCdata >= 0 && nextCdata < nextClose) {
+      const cdataEnd = requireIndex(text, ']]>', nextCdata + 9, 'CDATA');
+      pos = cdataEnd + 3;
+      continue;
+    }
+    const nextOpen = text.indexOf(openPrefix, pos);
+    if (nextOpen >= 0 && nextOpen < nextClose) {
+      const ch = text[nextOpen + openPrefix.length];
+      if (ch === '>' || ch === '/' || ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n') {
+        const tagEnd = findTagEnd(text, nextOpen);
+        if (text[tagEnd - 1] !== '/') depth += 1;
+        pos = tagEnd + 1;
+        continue;
+      }
+      pos = nextOpen + openPrefix.length;
+      continue;
+    }
+    depth -= 1;
+    pos = nextClose + closeToken.length;
+  }
+  return pos;
 }
 
 function findTagEnd(text, start) {

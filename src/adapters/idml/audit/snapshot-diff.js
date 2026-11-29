@@ -21,12 +21,19 @@ const IGNORED_PATTERNS = [
 ];
 
 const HEX_COLOR = /^#[0-9a-f]{6}$/i;
+const HEX_COLOR_IN_TEXT = /#[0-9a-f]{6}\b/gi;
 const NUMBER_TOKEN = /-?\d+(?:\.\d+)?(?:e[-+]?\d+)?/gi;
 const FONT_FIELD = /textStyle\.(appliedFont|fontFamily|fontStyleName|fontWeight|fontStyle)$/;
 const CSS_FIELD = /(\.css|inlineStyle)$/;
+const LINK_STATUS_FIELD = /(?:^assets\[\]\.status|\.placedAsset\.status)$/;
 const FONT_DECLARATION = /font-(?:family|weight|style):(?:"[^"]*"|'[^']*'|[^;])*?(?:;\s*|$)/g;
 
 function diffSnapshots(expected, actual, options = {}) {
+  if (!isPlainObject(expected) || !isPlainObject(actual)) {
+    const error = new TypeError('diffSnapshots requires expected and actual snapshot objects');
+    error.code = 'INVALID_INPUT';
+    throw error;
+  }
   const opts = { ...DEFAULT_OPTIONS, ...options };
   const ignored = new Set([...(IGNORED_PATTERNS), ...(opts.ignore || [])]);
   const state = { opts, ignored, byPattern: new Map(), missing: [], extra: [], tolerated: 0 };
@@ -97,10 +104,20 @@ function compareArray(expected, actual, path, pattern, state) {
     return;
   }
   const actualByKey = new Map();
-  actual.forEach((item, index) => actualByKey.set(keyOf(item, index), item));
+  const actualCounts = new Map();
+  actual.forEach((item, index) => {
+    const raw = keyOf(item, index);
+    const n = actualCounts.get(raw) || 0;
+    actualCounts.set(raw, n + 1);
+    actualByKey.set(n ? `${raw}#${n}` : raw, item);
+  });
   const seen = new Set();
+  const expectedCounts = new Map();
   expected.forEach((item, index) => {
-    const key = keyOf(item, index);
+    const raw = keyOf(item, index);
+    const n = expectedCounts.get(raw) || 0;
+    expectedCounts.set(raw, n + 1);
+    const key = n ? `${raw}#${n}` : raw;
     const itemPath = `${path}[${JSON.stringify(key)}]`;
     if (!actualByKey.has(key)) {
       state.missing.push(itemPath);
@@ -109,10 +126,9 @@ function compareArray(expected, actual, path, pattern, state) {
     seen.add(key);
     compareValue(item, actualByKey.get(key), itemPath, `${pattern}[]`, state);
   });
-  actual.forEach((item, index) => {
-    const key = keyOf(item, index);
+  for (const key of actualByKey.keys()) {
     if (!seen.has(key)) state.extra.push(`${path}[${JSON.stringify(key)}]`);
-  });
+  }
 }
 
 // 有 id 的对象数组按 id 配对；样式、图层等按 name 配对；其他按下标。
@@ -135,6 +151,10 @@ function leafEqual(expected, actual, opts, pattern = '', state = null) {
     if (state) state.tolerated += 1;
     return true;
   }
+  // IDML 读取器禁止访问外链文件，外链在磁盘上缺失时 InDesign 报 LINK_MISSING，IDML 仍保留导出时的 NORMAL。
+  if (opts.missingLinkStatusTolerance !== false && expected === 'LINK_MISSING' && actual === 'NORMAL' && LINK_STATUS_FIELD.test(pattern)) {
+    return true;
+  }
   if (typeof expected === 'string' && typeof actual === 'string') {
     if (HEX_COLOR.test(expected) && HEX_COLOR.test(actual)) {
       return colorDistance(expected, actual) <= opts.colorChannelTolerance;
@@ -155,13 +175,25 @@ function numbersClose(expected, actual, opts) {
   return diff <= opts.numberTolerance || diff <= Math.abs(expected) * 1e-9;
 }
 
-// 字符串里的数字（CSS 值等）按数值容差比：ExtendScript 与 Node 的浮点数文本精度不同。
+// 字符串里的数字（CSS 值）按数值容差比，嵌入的 #rrggbb 颜色按色差容差比。
 function stringsClose(expected, actual, opts) {
   if (expected === actual) return true;
-  const expectedNumbers = expected.match(NUMBER_TOKEN) || [];
-  const actualNumbers = actual.match(NUMBER_TOKEN) || [];
+  let lhs = expected;
+  let rhs = actual;
+  if (opts.colorChannelTolerance > 0) {
+    const expectedColors = lhs.match(HEX_COLOR_IN_TEXT) || [];
+    const actualColors = rhs.match(HEX_COLOR_IN_TEXT) || [];
+    if (expectedColors.length !== actualColors.length) return false;
+    if (!expectedColors.every((color, index) => colorDistance(color, actualColors[index]) <= opts.colorChannelTolerance)) {
+      return false;
+    }
+    lhs = lhs.replace(HEX_COLOR_IN_TEXT, '\u0001');
+    rhs = rhs.replace(HEX_COLOR_IN_TEXT, '\u0001');
+  }
+  const expectedNumbers = lhs.match(NUMBER_TOKEN) || [];
+  const actualNumbers = rhs.match(NUMBER_TOKEN) || [];
   if (expectedNumbers.length !== actualNumbers.length) return false;
-  if (expected.split(NUMBER_TOKEN).join('\u0000') !== actual.split(NUMBER_TOKEN).join('\u0000')) return false;
+  if (lhs.split(NUMBER_TOKEN).join('\u0000') !== rhs.split(NUMBER_TOKEN).join('\u0000')) return false;
   return expectedNumbers.every((value, index) => numbersClose(Number(value), Number(actualNumbers[index]), opts));
 }
 

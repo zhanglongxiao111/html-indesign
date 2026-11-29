@@ -14,7 +14,7 @@ function readZipEntries(buffer) {
   let offset = buffer.readUInt32LE(eocd + 16);
   const entries = new Map();
   for (let index = 0; index < count; index += 1) {
-    if (buffer.readUInt32LE(offset) !== CENTRAL_SIGNATURE) {
+    if (offset + 46 > buffer.length || buffer.readUInt32LE(offset) !== CENTRAL_SIGNATURE) {
       throw zipError('ZIP_CENTRAL_DIRECTORY_INVALID', `Invalid central directory entry at ${offset}`);
     }
     const method = buffer.readUInt16LE(offset + 10);
@@ -24,6 +24,9 @@ function readZipEntries(buffer) {
     const extraLength = buffer.readUInt16LE(offset + 30);
     const commentLength = buffer.readUInt16LE(offset + 32);
     const localOffset = buffer.readUInt32LE(offset + 42);
+    if (offset + 46 + nameLength + extraLength + commentLength > buffer.length) {
+      throw zipError('ZIP_CENTRAL_DIRECTORY_INVALID', `Truncated central directory entry at ${offset}`);
+    }
     const name = buffer.toString('utf8', offset + 46, offset + 46 + nameLength);
     entries.set(name, { name, method, compressedSize, uncompressedSize, localOffset });
     offset += 46 + nameLength + extraLength + commentLength;
@@ -33,12 +36,15 @@ function readZipEntries(buffer) {
 
 function readZipEntry(buffer, entry) {
   const offset = entry.localOffset;
-  if (buffer.readUInt32LE(offset) !== LOCAL_SIGNATURE) {
+  if (offset + 30 > buffer.length || buffer.readUInt32LE(offset) !== LOCAL_SIGNATURE) {
     throw zipError('ZIP_LOCAL_HEADER_INVALID', `Invalid local header for ${entry.name}`);
   }
   const nameLength = buffer.readUInt16LE(offset + 26);
   const extraLength = buffer.readUInt16LE(offset + 28);
   const start = offset + 30 + nameLength + extraLength;
+  if (start + entry.compressedSize > buffer.length) {
+    throw zipError('ZIP_ENTRY_TRUNCATED', `Truncated entry data for ${entry.name}`);
+  }
   const data = buffer.subarray(start, start + entry.compressedSize);
   if (entry.method === 0) return data;
   if (entry.method === 8) return zlib.inflateRawSync(data);

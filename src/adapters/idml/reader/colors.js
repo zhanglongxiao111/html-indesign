@@ -109,7 +109,7 @@ function tintedHex(values, space, tint, convert) {
   if (space === 'CMYK') scaled = [0, 1, 2, 3].map((index) => (values[index] || 0) * t);
   if (space === 'LAB') scaled = [100 - (100 - (values[0] || 0)) * t, (values[1] || 0) * t, (values[2] || 0) * t];
   if (!scaled) return null;
-  const rgb = convert(space, scaled);
+  const rgb = convert(space, scaled) || deviceConvert(space, scaled);
   return rgb ? rgbHex(rgb[0], rgb[1], rgb[2]) : null;
 }
 

@@ -65,6 +65,7 @@ function createTextReader(context) {
       if (typeof child === 'string') continue;
       if (child.name === 'Content') out += contentText(child, unsupported);
       else if (child.name === 'Br') out += '\r';
+      else if (child.name === 'TextVariableInstance') out += '\u0018';
       else if (child.name === 'Table') {
         out += '\u0016';
         unsupported.push('Table');
@@ -93,13 +94,17 @@ function createTextReader(context) {
     return out;
   }
 
-  // —— 属性解析：CSR 本地 → 字符样式链 → PSR 本地 → 段落样式链 ——
+  // —— 属性解析：CSR 本地 → 字符样式链 → DropCap/嵌套字符样式 → PSR 本地 → 段落样式链 ——
 
   function charProp(segment, key) {
     const csrProps = context.props(segment.csr);
     if (has(csrProps, key)) return csrProps[key];
     const fromChar = styles.resolve('character', csrProps.AppliedCharacterStyle, key);
     if (fromChar !== undefined) return fromChar;
+    if (segment.extraCharStyle) {
+      const fromExtra = styles.resolve('character', segment.extraCharStyle, key);
+      if (fromExtra !== undefined) return fromExtra;
+    }
     const psrProps = context.props(segment.psr);
     if (segment.psr !== segment.csr && has(psrProps, key)) return psrProps[key];
     return styles.resolve('paragraph', psrProps.AppliedParagraphStyle, key);
@@ -163,14 +168,84 @@ function createTextReader(context) {
     const parsed = story(entry.element.attrs.ParentStory);
     if (!parsed) return null;
     const owner = { itemId: entry.id };
-    const firstSegment = parsed.segments[0] || null;
+    const fullText = parsed.segments.map((segment) => segment.text).join('');
+    // 空文本框在 InDesign 里 paragraphs.length === 0，段落样式与文字样式为空。
+    if (fullText === '') {
+      return { story: parsed, text: '', paragraphStyleName: '', textStyle: null, textRuns: [], firstLineFont: null };
+    }
+    const effectiveSegments = applyDropCapNestedStyles(parsed.segments);
+    const firstSegment = effectiveSegments[0] || null;
+    const textStyle = firstSegment ? paragraphTextStyle(firstSegment, owner) : null;
     return {
       story: parsed,
-      text: parsed.segments.map((segment) => segment.text).join(''),
+      text: fullText,
       paragraphStyleName: firstSegment ? paragraphStyleNameOf(firstSegment) : '',
-      textStyle: firstSegment ? paragraphTextStyle(firstSegment, owner) : null,
-      textRuns: buildRuns(parsed.segments, owner),
+      textStyle,
+      textRuns: buildRuns(effectiveSegments, owner),
+      firstLineFont: firstLineFontFor(firstSegment, textStyle),
     };
+  }
+
+  // 首字下沉配合 Delimiter=Dropcap 嵌套样式：每段前 N 个字符套用嵌套字符样式（不改变直接 appliedCharacterStyle）。
+  function applyDropCapNestedStyles(segments) {
+    const out = [];
+    let paraOffset = 0;
+    for (const segment of segments) {
+      const psRef = context.props(segment.psr).AppliedParagraphStyle;
+      const dropChars = Number(styles.resolve('paragraph', psRef, 'DropCapCharacters') || 0);
+      const dropStyleRef = dropChars > 0 ? dropCapCharStyleRef(psRef) : null;
+      if (!dropStyleRef || segment.text === '') {
+        out.push(segment);
+        paraOffset = advanceParaOffset(paraOffset, segment.text);
+        continue;
+      }
+      // 按段落分隔符 \r 切分，确保跨段时每段重新从 0 计首字下沉。
+      const parts = segment.text.split(/(\r)/);
+      for (const part of parts) {
+        if (part === '') continue;
+        if (part === '\r') {
+          out.push({ ...segment, text: '\r' });
+          paraOffset = 0;
+          continue;
+        }
+        const remaining = dropChars - paraOffset;
+        if (remaining > 0) {
+          const head = part.slice(0, remaining);
+          const tail = part.slice(remaining);
+          out.push({ ...segment, text: head, extraCharStyle: dropStyleRef });
+          if (tail) out.push({ ...segment, text: tail });
+        } else {
+          out.push({ ...segment, text: part });
+        }
+        paraOffset += part.length;
+      }
+    }
+    return out;
+  }
+
+  function dropCapCharStyleRef(psRef) {
+    const direct = styles.resolve('paragraph', psRef, 'DropCapStyle');
+    if (direct && direct !== 'n' && !direct.includes('[No character style]')) return direct;
+    const nested = styles.resolvePropertyElement('paragraph', psRef, 'AllNestedStyles', 'EmptyNestedStyles');
+    if (!nested) return null;
+    for (const item of childElements(nested, 'ListItem')) {
+      const delim = childText(item, 'Delimiter');
+      const ref = childText(item, 'AppliedCharacterStyle');
+      if (delim === 'Dropcap' && ref && !ref.includes('[No character style]')) return ref;
+    }
+    return null;
+  }
+
+  function firstLineFontFor(firstSegment, textStyle) {
+    if (!firstSegment || !textStyle || !textStyle.fontFamily) return null;
+    const psRef = context.props(firstSegment.psr).AppliedParagraphStyle;
+    const hasNested = hasListChildren(styles.resolvePropertyElement('paragraph', psRef, 'AllNestedStyles', 'EmptyNestedStyles'));
+    const hasGrep = hasListChildren(styles.resolvePropertyElement('paragraph', psRef, 'AllGREPStyles', 'EmptyGrepStyles'));
+    if (!hasNested && !hasGrep) return null;
+    const styleFamily = styles.resolve('paragraph', psRef, 'AppliedFont');
+    const styleFont = styleFamily ? fontRecord(styleFamily, styles.resolve('paragraph', psRef, 'FontStyle')) : null;
+    if (!styleFont || textStyle.fontFamily !== styleFont.fontFamily) return textStyle.fontFamily;
+    return null;
   }
 
   function buildRuns(segments, owner, clean = (text) => text) {
@@ -230,21 +305,43 @@ function createTextReader(context) {
 
   function styleNameOf(kind, ref) {
     const style = styles.lookup(kind, ref);
-    if (style) return style.element.attrs.Name || '';
+    if (style) return style.name;
     return ref ? String(ref).replace(/^[A-Za-z]+Style\//, '') : '';
   }
 
   return { story, textFieldsFor, fontRecord, buildRuns, containerSegments, plainTextStyle, paragraphStyleNameOf, styleNameOf };
 }
 
+function advanceParaOffset(offset, text) {
+  const lastBreak = text.lastIndexOf('\r');
+  return lastBreak >= 0 ? text.length - lastBreak - 1 : offset + text.length;
+}
+
+function childText(element, name) {
+  for (const child of childElements(element, name)) {
+    let out = '';
+    for (const part of child.children) if (typeof part === 'string') out += part;
+    return out;
+  }
+  return '';
+}
+
+function hasListChildren(element) {
+  return Boolean(element && childElements(element, 'ListItem').length > 0);
+}
+
 function fontRecord(family, styleName) {
-  const style = styleName || 'Regular';
+  const rawFamily = String(family || '');
+  const isComposite = rawFamily.startsWith('CompositeFont/');
+  const cleanFamily = isComposite ? rawFamily.slice('CompositeFont/'.length) : rawFamily;
+  const style = (styleName || 'Regular').replace(/^\$ID\//, '') || 'Regular';
   return {
-    appliedFont: `${family}\t${style}`,
-    fontFamily: family,
+    appliedFont: `${cleanFamily}\t${style}`,
+    fontFamily: cleanFamily,
     fontStyleName: style,
     fontWeight: fontWeightFor(style),
     fontStyle: fontStyleFor(style),
+    isComposite,
   };
 }
 

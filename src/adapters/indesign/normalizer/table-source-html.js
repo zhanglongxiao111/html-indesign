@@ -1,6 +1,5 @@
 'use strict';
 
-const cheerio = require('cheerio');
 const { HTML_DATA_ID_ATTRIBUTES } = require('../../../protocol');
 const { collapseWhitespace } = require('../../../shared/text');
 
@@ -20,6 +19,8 @@ function tableSourceHtmlMatchesTable(sourceHtml, table) {
 function sourceHtmlTableRows(sourceHtml) {
   let $;
   try {
+    // 按需加载 cheerio：无标签的 IDML 预览路径不经过 sourceHtml 校验，保持零第三方依赖。
+    const cheerio = require('cheerio');
     $ = cheerio.load(`<table>${sourceHtml}</table>`, { decodeEntities: false });
   } catch (_) {
     return null;

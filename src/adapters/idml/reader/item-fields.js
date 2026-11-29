@@ -2,8 +2,9 @@
 
 const { childElements, firstChild, findPath, textContent } = require('../package/xml-parser');
 const { transformPoint } = require('./geometry');
-const { createStyleRegistry, readProperties, localizedStyleName, strokeTypeName } = require('./styles');
+const { createStyleRegistry, readProperties, localizedStyleName, strokeTypeName, readCompositeFonts } = require('./styles');
 const { createColorResolver } = require('./colors');
+const { createCmykConverter } = require('./cmyk-lut');
 const {
   createTextReader,
   textStroke,
@@ -17,6 +18,7 @@ const {
   leadingOrNull,
   positiveNumberOrNull,
   fontRecord,
+  fontWeightFor,
 } = require('./text');
 const { tableData } = require('./tables');
 
@@ -26,11 +28,13 @@ function createFieldContext(pkg, options = {}) {
   const stylesRoot = pkg.unwrap(pkg.part(pkg.packageSources('idPkg:Styles')[0] || 'Resources/Styles.xml'), 'idPkg:Styles')
     || pkg.part(pkg.packageSources('idPkg:Styles')[0] || 'Resources/Styles.xml');
   const graphicRoot = pkg.part(pkg.packageSources('idPkg:Graphic')[0] || 'Resources/Graphic.xml');
+  const fontsRoot = pkg.part(pkg.packageSources('idPkg:Fonts')[0] || 'Resources/Fonts.xml');
   const preferencesRoot = pkg.part(pkg.packageSources('idPkg:Preferences')[0] || 'Resources/Preferences.xml');
   const propsCache = new WeakMap();
   const context = {
     pkg,
     notes: [],
+    fontsRoot,
     styles: createStyleRegistry(stylesRoot),
     props(element) {
       if (!element) return {};
@@ -43,7 +47,14 @@ function createFieldContext(pkg, options = {}) {
     },
     defaultTextFramePreference: preferencesRoot ? firstChild(preferencesRoot, 'TextFramePreference') : null,
   };
-  context.colors = createColorResolver(graphicRoot, { notes: context.notes, convert: options.convertColor });
+  const cmykConverter = options.convertColor || createCmykConverter(pkg.designmap && pkg.designmap.attrs && pkg.designmap.attrs.CMYKProfile);
+  context.colors = createColorResolver(graphicRoot, {
+    notes: context.notes,
+    convert: (space, values) => {
+      const mapped = cmykConverter && cmykConverter(space, values);
+      return mapped || null;
+    },
+  });
   context.text = createTextReader(context);
   return context;
 }
@@ -54,12 +65,15 @@ function itemFields(entry, context, { page }) {
   const owner = { itemId: entry.id };
   const isText = entry.tag === 'TextFrame';
   const isGraphic = GRAPHIC_TAGS.has(entry.tag);
+  const isGroup = entry.tag === 'Group';
   const textFields = isText ? context.text.textFieldsFor(entry) : null;
   const hasGraphic = entry.children.some((child) => GRAPHIC_TAGS.has(child.tag));
   const hasTable = Boolean(textFields && textFields.story && textFields.story.unsupported.includes('Table'));
 
-  const visualStyle = isGraphic ? graphicVisualStyle(entry, context) : objectVisualStyle(entry, context, owner);
-  const vectorGeometry = (isText || isGraphic || hasGraphic || hasTable) ? null : vectorGeometryFor(entry, page);
+  const visualStyle = isGraphic
+    ? graphicVisualStyle(entry, context, owner)
+    : (isGroup ? groupVisualStyle(entry, context) : objectVisualStyle(entry, context, owner));
+  const vectorGeometry = (isText || isGraphic || isGroup || hasGraphic || hasTable) ? null : vectorGeometryFor(entry, page);
   if (vectorGeometry) visualStyle.strokeWeight = positiveNumberOrNull(objectProp(entry, context, 'StrokeWeight'));
   const textFrameStyle = isText ? textFrameStyleFor(entry, context) : null;
   const textStyle = textFields ? textFields.textStyle : null;
@@ -68,12 +82,12 @@ function itemFields(entry, context, { page }) {
     paragraphStyleName: textFields ? textFields.paragraphStyleName : '',
     objectStyleName: objectStyleName(entry, context),
     visualStyle,
-    effects: null,
+    effects: effectsFor(entry, context),
     textStyle,
     textFrameStyle,
     inlineStyle: inlineStyle(textStyle, textFrameStyle),
     textRuns: textFields ? textFields.textRuns : [],
-    firstLineFont: null,
+    firstLineFont: textFields ? textFields.firstLineFont : null,
     table: hasTable ? tableData(textFields.story.element, context, owner) : null,
     vectorGeometry,
     vectorPathIndex: vectorPathIndex(entry.element),
@@ -83,9 +97,9 @@ function itemFields(entry, context, { page }) {
 
 function objectStyleName(entry, context) {
   const ref = entry.element.attrs.AppliedObjectStyle;
-  if (!ref) return GRAPHIC_TAGS.has(entry.tag) ? '[无]' : '';
+  if (!ref) return (GRAPHIC_TAGS.has(entry.tag) || entry.tag === 'Group') ? '[无]' : '';
   const style = context.styles.lookup('object', ref);
-  return localizedStyleName(style ? style.element.attrs.Name : ref.replace(/^ObjectStyle\//, ''));
+  return style ? style.name : localizedStyleName(ref.replace(/^ObjectStyle\//, ''));
 }
 
 // 对象属性：对象本身 → 对象样式链。
@@ -125,7 +139,7 @@ function objectVisualStyle(entry, context, owner) {
   const strokeRef = read('StrokeColor');
   const out = {
     fillColor: context.colors.resolve(read('FillColor'), read('FillTint'), owner),
-    strokeColor: strokeRef ? context.colors.resolve(strokeRef, read('StrokeTint'), owner) : null,
+    strokeColor: resolveStrokeColor(strokeRef, read('StrokeTint'), context, owner),
     strokeWeight: null,
     fillOpacity: opacityOf(entry, context, 'FillTransparencySetting'),
     strokeOpacity: opacityOf(entry, context, 'StrokeTransparencySetting'),
@@ -139,10 +153,25 @@ function objectVisualStyle(entry, context, owner) {
   return out;
 }
 
-// 置入图形（Image/PDF/SVG…）在 InDesign 里没有框的外观属性，JSX 读回固定形状。
-function graphicVisualStyle(entry, context) {
-  return {
-    fillColor: null,
+function resolveStrokeColor(strokeRef, strokeTint, context, owner) {
+  if (!strokeRef) return null;
+  const swatch = context.colors.swatch(strokeRef);
+  // 口径对齐 HI.reverseStrokeColor：未命名色板（IDML Name="$ID/" 或 ""）不写描边色。
+  if (swatch) {
+    const rawName = String(swatch.attrs.Name || '').replace(/^\$ID\//, '');
+    if (rawName === '') return null;
+  }
+  return context.colors.resolve(strokeRef, strokeTint, owner);
+}
+
+// 置入图形（Image/PDF/SVG…）：常规彩色图没有填充色且 fillTint=0；灰度/单色图若带 FillColor 则按常规解析。
+function graphicVisualStyle(entry, context, owner) {
+  const attrs = entry.element.attrs;
+  const hasFill = attrs.FillColor !== undefined;
+  const fillColor = hasFill ? context.colors.resolve(attrs.FillColor, attrs.FillTint, owner) : null;
+  const fillTint = hasFill ? tintValue(attrs.FillTint) : 0;
+  const out = {
+    fillColor,
     strokeColor: null,
     strokeWeight: null,
     fillOpacity: 100,
@@ -150,10 +179,177 @@ function graphicVisualStyle(entry, context) {
     strokeStyle: null,
     opacity: opacityOf(entry, context, 'TransparencySetting'),
     cornerRadius: null,
-    fillTint: 0,
-    strokeTint: 0,
-    strokeMiterLimit: 0,
   };
+  if (fillTint !== null) out.fillTint = fillTint;
+  out.strokeTint = 0;
+  out.strokeMiterLimit = 0;
+  return out;
+}
+
+// 编组在 InDesign 里本身无填充描边，读回默认描边元数据与自身透明度/混合模式。
+function groupVisualStyle(entry, context) {
+  const blending = objectChildSetting(entry, context, ['TransparencySetting', 'BlendingSetting']);
+  const blend = blendMode(blending && blending.attrs.BlendMode);
+  return {
+    fillColor: null,
+    strokeColor: null,
+    strokeWeight: null,
+    fillOpacity: opacityOf(entry, context, 'FillTransparencySetting'),
+    strokeOpacity: opacityOf(entry, context, 'StrokeTransparencySetting'),
+    strokeStyle: '实底',
+    opacity: opacityOf(entry, context, 'TransparencySetting'),
+    cornerRadius: null,
+    strokeLineCap: 'butt',
+    strokeLineJoin: 'miter',
+    strokeMiterLimit: 4,
+    strokeAlignment: 'center',
+    ...(blend ? { blendMode: blend } : {}),
+  };
+}
+
+function effectsFor(entry, context) {
+  const gradientFeather = gradientFeatherFor(entry, context, 'fill') || gradientFeatherFor(entry, context, 'item');
+  return gradientFeather ? { gradientFeather } : null;
+}
+
+function gradientFeatherFor(entry, context, scope) {
+  const settingTag = scope === 'fill' ? 'FillTransparencySetting' : 'TransparencySetting';
+  const feather = objectChildSetting(entry, context, [settingTag, 'GradientFeatherSetting']);
+  if (!feather || feather.attrs.Applied !== 'true') return null;
+  let stops = childElements(feather, 'OpacityGradientStop').map((stop) => ({
+    location: Number(stop.attrs.Location || 0),
+    opacity: Number(stop.attrs.Opacity || 0),
+  }));
+  // indd-utils 对默认线性渐变羽化会省略 OpacityGradientStop，按 InDesign 默认 100%→0% 补齐。
+  if (!stops.length) {
+    stops = [{ location: 0, opacity: 100 }, { location: 100, opacity: 0 }];
+  }
+  const out = {
+    type: 'linear',
+    scope,
+    angle: numberOrNull(feather.attrs.Angle) || 0,
+    length: numberOrNull(feather.attrs.Length),
+    stops,
+  };
+  if (feather.attrs.GradientStart) {
+    const start = parsePair(feather.attrs.GradientStart);
+    out.start = start;
+  }
+  return out;
+}
+
+const UNSUPPORTED_EFFECT_TAGS = [
+  'DropShadowSetting',
+  'InnerShadowSetting',
+  'OuterGlowSetting',
+  'InnerGlowSetting',
+  'BevelAndEmbossSetting',
+  'SatinSetting',
+  'BasicFeatherSetting',
+  'DirectionalFeatherSetting',
+];
+
+const TRANSPARENCY_CONTAINERS = [
+  'TransparencySetting',
+  'FillTransparencySetting',
+  'StrokeTransparencySetting',
+  'ContentTransparencySetting',
+];
+
+// 收集预览阶段暂不支持的对象特性（阴影/羽化/绕排/路径文字/串接/锚定对象/脚注），写入结构化警告。
+function detectUnsupportedFeatures(entry, context, pageContext, textFields) {
+  const warnings = [];
+  const loc = {
+    ...(pageContext && pageContext.pageNo != null ? { pageNo: pageContext.pageNo } : {}),
+    ...(pageContext && pageContext.pageLabel != null ? { pageLabel: pageContext.pageLabel } : {}),
+    ...(pageContext && pageContext.masterName ? { masterName: pageContext.masterName } : {}),
+    itemId: entry.id,
+  };
+
+  for (const containerTag of TRANSPARENCY_CONTAINERS) {
+    const container = firstChild(entry.element, containerTag);
+    if (!container) continue;
+    for (const effectTag of UNSUPPORTED_EFFECT_TAGS) {
+      const setting = firstChild(container, effectTag);
+      if (!setting) continue;
+      const active = setting.attrs.Applied === 'true'
+        || ((effectTag === 'DropShadowSetting' || effectTag === 'BasicFeatherSetting')
+          && setting.attrs.Mode && setting.attrs.Mode !== 'None');
+      if (active) {
+        warnings.push({
+          code: 'IDML_EFFECT_UNSUPPORTED',
+          message: `Unsupported transparency effect ${effectTag} on item ${entry.id}; approximated without effect.`,
+          source: 'idml-reader',
+          details: { ...loc, feature: effectTag },
+        });
+      }
+    }
+  }
+
+  const wrap = firstChild(entry.element, 'TextWrapPreference');
+  if (wrap && wrap.attrs.TextWrapMode && wrap.attrs.TextWrapMode !== 'None') {
+    warnings.push({
+      code: 'IDML_TEXT_WRAP_UNSUPPORTED',
+      message: `Text wrap (${wrap.attrs.TextWrapMode}) on item ${entry.id} is not reflowed in fixed preview.`,
+      source: 'idml-reader',
+      details: { ...loc, feature: 'TextWrap', mode: wrap.attrs.TextWrapMode },
+    });
+  }
+
+  if (firstChild(entry.element, 'TextPath')) {
+    warnings.push({
+      code: 'IDML_TEXT_ON_PATH_UNSUPPORTED',
+      message: `Text on path on item ${entry.id} is not supported.`,
+      source: 'idml-reader',
+      details: { ...loc, feature: 'TextPath' },
+    });
+  }
+
+  if (entry.tag === 'TextFrame') {
+    const next = entry.element.attrs.NextTextFrame;
+    const prev = entry.element.attrs.PreviousTextFrame;
+    if ((next && next !== 'n') || (prev && prev !== 'n')) {
+      warnings.push({
+        code: 'IDML_THREADED_TEXT_APPROXIMATED',
+        message: `Threaded text frame ${entry.id} cannot be re-flowed without InDesign layout engine.`,
+        source: 'idml-reader',
+        details: { ...loc, feature: 'ThreadedText', isContinuation: Boolean(prev && prev !== 'n') },
+      });
+    }
+  }
+
+  const unsupported = textFields && textFields.story && textFields.story.unsupported || [];
+  for (const feature of new Set(unsupported)) {
+    if (feature === 'Table') continue;
+    const code = feature === 'AnchoredObject'
+      ? 'IDML_ANCHORED_OBJECT_UNSUPPORTED'
+      : (feature === 'Footnote' ? 'IDML_FOOTNOTE_UNSUPPORTED' : 'IDML_STORY_FEATURE_APPROXIMATED');
+    warnings.push({
+      code,
+      message: `Story feature ${feature} on item ${entry.id} is approximated or omitted.`,
+      source: 'idml-reader',
+      details: { ...loc, feature },
+    });
+  }
+  return warnings;
+}
+
+// 读取 Resources/Fonts.xml 声明的字体族与样式，供预览清单核算缺失/未映射字体。
+function readDeclaredFonts(fontsRoot) {
+  if (!fontsRoot) return [];
+  const out = [];
+  for (const family of childElements(fontsRoot, 'FontFamily')) {
+    const name = String(family.attrs.Name || '');
+    if (!name) continue;
+    const faces = childElements(family, 'Font').map((font) => ({
+      styleName: String(font.attrs.FontStyleName || '').replace(/^\$ID\//, ''),
+      postScriptName: String(font.attrs.PostScriptName || ''),
+      status: String(font.attrs.Status || ''),
+      fontType: String(font.attrs.FontType || ''),
+    }));
+    out.push({ family: name, faces });
+  }
+  return out;
 }
 
 function cornerRadius(read) {
@@ -353,7 +549,8 @@ function parsePair(value) {
 function pointType(anchor, left, right) {
   const same = (a, b) => Math.abs(a.x - b.x) < 1e-6 && Math.abs(a.y - b.y) < 1e-6;
   if (same(anchor, left) && same(anchor, right)) return 'PLAIN';
-  if (same(anchor, left) || same(anchor, right)) return 'PLAIN';
+  // 实测 InDesign 对单侧带控制柄的曲线端点也读回 SMOOTH。
+  if (same(anchor, left) || same(anchor, right)) return 'SMOOTH';
   const lx = left.x - anchor.x;
   const ly = left.y - anchor.y;
   const rx = right.x - anchor.x;
@@ -397,13 +594,116 @@ function styleRecords(context, readLabels) {
   });
   const resolveStyle = (kind, style) => (key) => context.styles.resolve(kind, style.self, key);
   return {
-    paragraphStyles: registry.paragraph.list.map((style) => record(style, paragraphStyleCss(resolveStyle('paragraph', style), context, style))),
-    characterStyles: registry.character.list.map((style) => record(style, characterStyleCss((key) => style.props[key], context, style))),
+    paragraphStyles: registry.paragraph.list.map((style) => record(
+      style,
+      paragraphStyleCss(resolveStyle('paragraph', style), context, style),
+      paragraphStyleExtras(style, context),
+    )),
+    characterStyles: registry.character.list.map((style) => record(style, characterStyleCss(resolveStyle('character', style), context, style))),
     objectStyles: registry.object.list.map((style) => record(style, objectStyleCss(style, context))),
     tableStyles: registry.table.list.map((style) => record(style, '')),
     cellStyles: registry.cell.list.map((style) => record(style, '')),
-    compositeFonts: [],
+    compositeFonts: readCompositeFonts(context.fontsRoot, fontWeightFor, safeStyleName),
   };
+}
+
+const NESTED_DELIMITERS = {
+  Dropcap: 1380541507,
+  AnyWord: 1380541796,
+  Sentence: 1380541779,
+  Characters: 1380541763,
+  Letters: 1380541772,
+  Digits: 1380541764,
+  TabCharacters: 1380541780,
+  ForcedLineBreak: 1380541516,
+  EndNestedStyle: 1380541518,
+};
+
+function paragraphStyleExtras(style, context) {
+  const out = {};
+  const read = (key) => context.styles.resolve('paragraph', style.self, key);
+
+  const nestedEl = context.styles.resolvePropertyElement('paragraph', style.self, 'AllNestedStyles', 'EmptyNestedStyles');
+  const nested = nestedEl ? childElements(nestedEl, 'ListItem').map((item) => {
+    const delimRaw = childTextValue(item, 'Delimiter');
+    const one = {
+      repetition: Number(childTextValue(item, 'Repetition') || 1),
+      delimiter: Object.prototype.hasOwnProperty.call(NESTED_DELIMITERS, delimRaw) ? NESTED_DELIMITERS[delimRaw] : (Number(delimRaw) || 0),
+    };
+    const cs = context.styles.lookup('character', childTextValue(item, 'AppliedCharacterStyle'));
+    if (cs) {
+      one.charStyle = cs.name;
+      one.charStyleCSS = characterStyleCss((key) => context.styles.resolve('character', cs.self, key), context, cs);
+    }
+    return one;
+  }) : [];
+
+  const dropChars = Number(read('DropCapCharacters') || 0);
+  if (dropChars > 0) {
+    out.dropCap = { chars: dropChars, lines: Number(read('DropCapLines') || 0) };
+    const dropCs = context.styles.lookup('character', read('DropCapStyle'))
+      || (nestedEl && dropCapStyleFromNested(nestedEl, context));
+    if (dropCs && !dropCs.name.startsWith('[')) {
+      out.dropCap.style = dropCs.name;
+      out.dropCap.styleCSS = characterStyleCss((key) => context.styles.resolve('character', dropCs.self, key), context, dropCs);
+    }
+  }
+
+  const list = paragraphList(style, read, context);
+  if (list) out.list = list;
+
+  const grepEl = context.styles.resolvePropertyElement('paragraph', style.self, 'AllGREPStyles', 'EmptyGrepStyles');
+  const greps = grepEl ? childElements(grepEl, 'ListItem').map((item) => {
+    const one = { pattern: childTextValue(item, 'GrepExpression').replace(/\u2029/g, '\r') };
+    const cs = context.styles.lookup('character', childTextValue(item, 'AppliedCharacterStyle'));
+    if (cs) {
+      one.charStyle = cs.name;
+      one.charStyleCSS = characterStyleCss((key) => context.styles.resolve('character', cs.self, key), context, cs);
+    }
+    return one;
+  }) : [];
+  if (greps.length) out.grepStyles = greps;
+  if (nested.length) out.nestedStyles = nested;
+  return out;
+}
+
+function dropCapStyleFromNested(nestedEl, context) {
+  for (const item of childElements(nestedEl, 'ListItem')) {
+    if (childTextValue(item, 'Delimiter') === 'Dropcap') {
+      return context.styles.lookup('character', childTextValue(item, 'AppliedCharacterStyle'));
+    }
+  }
+  return null;
+}
+
+function paragraphList(style, read, context) {
+  const rawType = read('BulletsAndNumberingListType');
+  if (rawType !== 'BulletList' && rawType !== 'NumberedList') return null;
+  const type = rawType === 'BulletList' ? 'bullet' : 'numbered';
+  const out = { type };
+  if (type === 'bullet') {
+    const bulletChar = context.styles.resolvePropertyElement('paragraph', style.self, 'BulletChar');
+    out.charCode = bulletChar ? Number(bulletChar.attrs.BulletCharacterValue || 0) : null;
+    const cs = context.styles.lookup('character', read('BulletsCharacterStyle'));
+    if (cs) {
+      out.charStyle = cs.name;
+      out.charStyleCSS = characterStyleCss((key) => context.styles.resolve('character', cs.self, key), context, cs);
+    }
+  } else {
+    out.format = String(read('NumberingFormat') || '').replace(/^\$ID\//, '');
+    if (out.format === 'Circle Numbering') out.isCircle = true;
+    const cs = context.styles.lookup('character', read('NumberingCharacterStyle'));
+    if (cs) {
+      out.charStyle = cs.name;
+      out.charStyleCSS = characterStyleCss((key) => context.styles.resolve('character', cs.self, key), context, cs);
+    }
+  }
+  return out;
+}
+
+function childTextValue(element, name) {
+  const child = firstChild(element, name);
+  return child ? textContent(child) : '';
 }
 
 function paragraphStyleCss(read, context, style) {
@@ -430,14 +730,11 @@ function paragraphStyleCss(read, context, style) {
   return css.join('; ');
 }
 
+// InDesign JSX 中 CharacterStyle.appliedFont 是字符串（无 isValid），HI.characterStyleCss 固定不写 font-*；
+// 运行时字体样式已完整落在每个 textRun.textStyle 与 inlineStyle 上，此处与 JSX 保持一致。
 function characterStyleCss(read, context, style) {
   const css = [];
   const owner = { styleKind: 'character', styleName: style.name };
-  const family = read('AppliedFont');
-  const font = family ? fontRecord(family, read('FontStyle')) : null;
-  if (font && font.fontFamily) css.push(`font-family:'${font.fontFamily}',sans-serif`);
-  if (font && font.fontWeight) css.push(`font-weight:${font.fontWeight}`);
-  if (font && font.fontStyle) css.push(`font-style:${font.fontStyle}`);
   pushCssNumber(css, 'font-size', read('PointSize'), 'pt');
   const color = context.colors.resolve(read('FillColor'), read('FillTint'), owner);
   if (color) css.push(`color:${color}`);
@@ -486,4 +783,6 @@ module.exports = {
   createFieldContext,
   itemFields,
   styleRecords,
+  detectUnsupportedFeatures,
+  readDeclaredFonts,
 };

@@ -99,7 +99,7 @@ function border(read, edge, colors, owner) {
 function styleName(context, kind, ref) {
   if (!ref) return '';
   const style = context.styles.lookup(kind, ref);
-  return localizedStyleName(style ? style.element.attrs.Name : String(ref).replace(/^[A-Za-z]+Style\//, ''));
+  return style ? style.name : localizedStyleName(String(ref).replace(/^[A-Za-z]+Style\//, ''));
 }
 
 function likelyHeader(paragraphStyle, rowIndex) {

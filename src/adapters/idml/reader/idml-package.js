@@ -2,11 +2,13 @@
 // 部件解析失败不抛出整份失败，记进 warnings（IDML_PART_XML_INVALID），由调用方决定降级范围。
 
 const fs = require('node:fs');
+const crypto = require('node:crypto');
 const { readZipEntries, readZipEntry } = require('../package/zip-reader');
 const { parseXml, childElements, firstChild } = require('../package/xml-parser');
 
 function openIdmlPackage(input) {
   const buffer = Buffer.isBuffer(input) ? input : fs.readFileSync(input);
+  const inputSha256 = crypto.createHash('sha256').update(buffer).digest('hex');
   const entries = readZipEntries(buffer);
   const cache = new Map();
   const warnings = [];
@@ -17,24 +19,31 @@ function openIdmlPackage(input) {
     return readZipEntry(buffer, entry).toString('utf8');
   }
 
-  function part(name) {
-    if (cache.has(name)) return cache.get(name);
+  function part(name, options = {}) {
+    const useCache = options.cache !== false;
+    if (useCache && cache.has(name)) return cache.get(name);
     let parsed = null;
-    const text = readText(name);
-    if (text == null) {
-      warnings.push({ code: 'IDML_PART_MISSING', message: `IDML part missing: ${name}`, details: { part: name } });
+    if (!entries.has(name)) {
+      warnings.push({
+        code: 'IDML_PART_MISSING',
+        message: `IDML part missing: ${name}`,
+        source: 'idml-reader',
+        details: { part: name },
+      });
     } else {
       try {
-        parsed = parseXml(text);
+        const text = readText(name);
+        parsed = parseXml(text, options.skipTags ? { skipTags: options.skipTags } : undefined);
       } catch (error) {
         warnings.push({
           code: 'IDML_PART_XML_INVALID',
           message: `IDML part is not well-formed XML: ${name}`,
+          source: 'idml-reader',
           details: { part: name, reason: error.message },
         });
       }
     }
-    cache.set(name, parsed);
+    if (useCache) cache.set(name, parsed);
     return parsed;
   }
 
@@ -58,6 +67,7 @@ function openIdmlPackage(input) {
 
   return {
     buffer,
+    inputSha256,
     entries,
     designmap,
     warnings,

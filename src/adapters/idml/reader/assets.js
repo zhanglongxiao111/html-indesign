@@ -66,9 +66,23 @@ function fileName(value) {
   return parts[parts.length - 1] || '';
 }
 
+const IMAGE_TYPE_NAMES = {
+  'Portable Network Graphics (PNG)': 'PNG',
+  'Adobe Portable Document Format (PDF)': 'Adobe PDF',
+  'Tagged Image File Format (TIFF)': 'TIFF',
+  'CompuServe GIF': 'GIF',
+  'Windows Bitmap (BMP)': 'BMP',
+  'Encapsulated PostScript (EPS)': 'EPS',
+  'Adobe Photoshop': 'Photoshop',
+  'Photoshop': 'Photoshop',
+  'JPEG': 'JPEG',
+  'WEBP': 'WEBP',
+  'SVG': 'SVG',
+};
+
 function imageTypeName(graphicElement) {
-  const raw = graphicElement.attrs.ImageTypeName || '';
-  return raw.replace(/^\$ID\//, '');
+  const raw = (graphicElement.attrs.ImageTypeName || '').replace(/^\$ID\//, '').trim();
+  return IMAGE_TYPE_NAMES[raw] || raw;
 }
 
 // frameBounds / contentBounds 是页面坐标外框（serializeItem 已算好）。
@@ -101,7 +115,7 @@ function assetPlacement(graphicElement, frameBounds, contentBounds) {
     }
     if (pdf.attrs.PDFCrop !== undefined) {
       out.crop = pdfCropName(pdf.attrs.PDFCrop);
-      out.pdfCrop = pdf.attrs.PDFCrop;
+      out.pdfCrop = pdfCropEnumName(pdf.attrs.PDFCrop);
       has = true;
     }
     if (pdf.attrs.TransparentBackground !== undefined) {
@@ -147,7 +161,7 @@ function graphicLayers(graphicElement) {
   for (const layer of childElements(options, 'GraphicLayer')) {
     const current = layer.attrs.CurrentVisibility !== 'false';
     const entry = {
-      name: layer.attrs.Name || '',
+      name: String(layer.attrs.Name || '').replace(/^\$ID\//, ''),
       currentVisibility: current,
       originalVisibility: layer.attrs.OriginalVisibility !== 'false',
       locked: layer.attrs.Locked === 'true',
@@ -166,6 +180,13 @@ function pdfCropName(value) {
   if (text.includes('art')) return 'art';
   if (text.includes('content')) return 'content';
   return String(value || '');
+}
+
+function pdfCropEnumName(value) {
+  return String(value || '')
+    .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1_$2')
+    .toUpperCase();
 }
 
 function roundBounds(bounds) {

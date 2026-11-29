@@ -82,6 +82,44 @@ function rectCorners(rect) {
   ];
 }
 
+// 一维三次贝塞尔曲线 B(t) 的极值点参数 t ∈ (0, 1)，用于计算曲线路径的精确几何包围盒。
+function cubicExtrema1D(p0, p1, p2, p3) {
+  const a = 3 * (-p0 + 3 * p1 - 3 * p2 + p3);
+  const b = 6 * (p0 - 2 * p1 + p2);
+  const c = 3 * (p1 - p0);
+  const ts = [];
+  if (Math.abs(a) < 1e-12) {
+    if (Math.abs(b) > 1e-12) {
+      const t = -c / b;
+      if (t > 0 && t < 1) ts.push(t);
+    }
+    return ts;
+  }
+  const disc = b * b - 4 * a * c;
+  if (disc < 0) return ts;
+  const root = Math.sqrt(disc);
+  for (const t of [(-b + root) / (2 * a), (-b - root) / (2 * a)]) {
+    if (t > 0 && t < 1) ts.push(t);
+  }
+  return ts;
+}
+
+function cubicAt(p0, p1, p2, p3, t) {
+  const u = 1 - t;
+  return u * u * u * p0 + 3 * u * u * t * p1 + 3 * u * t * t * p2 + t * t * t * p3;
+}
+
+function cubicCurveExtremaPoints(a, r, l, b) {
+  const ts = [
+    ...cubicExtrema1D(a.x, r.x, l.x, b.x),
+    ...cubicExtrema1D(a.y, r.y, l.y, b.y),
+  ];
+  return ts.map((t) => ({
+    x: cubicAt(a.x, r.x, l.x, b.x, t),
+    y: cubicAt(a.y, r.y, l.y, b.y, t),
+  }));
+}
+
 module.exports = {
   IDENTITY,
   parseMatrix,
@@ -92,4 +130,5 @@ module.exports = {
   parseBoundsAttribute,
   boundsOfPoints,
   rectCorners,
+  cubicCurveExtremaPoints,
 };

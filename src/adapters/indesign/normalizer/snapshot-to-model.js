@@ -1,4 +1,4 @@
-const { loadStandardSemanticPreset } = require('../../../semantic-preset');
+const { loadStandardSemanticPreset } = require('../../../semantic-preset/loader');
 const { normalizeSynthesizedStyles, SYNTHESIZED_STYLE_TOKEN_RE } = require('../../../semantic-model/synthesized-styles');
 const { validateSemanticModel } = require('../../../semantic-model');
 const {

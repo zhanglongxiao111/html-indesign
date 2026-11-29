@@ -32,9 +32,9 @@ const STROKE_TYPE_NAMES = {
   'StrokeStyle/$ID/Solid': '实底',
   'StrokeStyle/$ID/Dashed': '虚线',
   'StrokeStyle/$ID/Dotted': '点线',
-  'StrokeStyle/$ID/Canned Dashed 3x2': '虚线 (3 和 2)',
-  'StrokeStyle/$ID/Canned Dashed 4x4': '虚线 (4 和 4)',
-  'StrokeStyle/$ID/Canned Dotted': '圆点',
+  'StrokeStyle/$ID/Canned Dashed 3x2': '虚线（3 和 2）',
+  'StrokeStyle/$ID/Canned Dashed 4x4': '虚线（4 和 4）',
+  'StrokeStyle/$ID/Canned Dotted': '点线',
   'StrokeStyle/$ID/Japanese Dots': '日式点线',
   'StrokeStyle/$ID/ThickThick': '粗 - 粗',
   'StrokeStyle/$ID/ThinThin': '细 - 细',
@@ -92,16 +92,22 @@ function createStyleRegistry(stylesRoot) {
   };
   const registry = {};
   for (const [kind, spec] of Object.entries(kinds)) {
-    const list = [];
+    const collected = [];
     const bySelf = new Map();
     const group = stylesRoot ? firstChild(stylesRoot, spec.group) : null;
-    if (group) collectStyles(group, spec.tag, list);
-    for (const element of list) {
+    if (group) collectStyles(group, spec.tag, collected, []);
+    for (const { element, prefixes } of collected) {
       const props = readProperties(element);
-      const entry = { element, props, self: element.attrs.Self, name: localizedStyleName(element.attrs.Name), kind };
+      const entry = {
+        element,
+        props,
+        self: element.attrs.Self,
+        name: localizedStyleName(stripStyleGroupPrefix(element.attrs.Name, prefixes)),
+        kind,
+      };
       bySelf.set(entry.self, entry);
     }
-    registry[kind] = { spec, list: list.map((element) => bySelf.get(element.attrs.Self)), bySelf };
+    registry[kind] = { spec, list: collected.map(({ element }) => bySelf.get(element.attrs.Self)), bySelf };
   }
 
   function lookup(kind, ref) {
@@ -123,15 +129,119 @@ function createStyleRegistry(stylesRoot) {
     return undefined;
   }
 
-  return { registry, lookup, resolve };
+  // 沿 BasedOn 链取第一个存在指定 <Properties>/<tag> 子元素的节点。
+  function resolvePropertyElement(kind, ref, tag, stopAttr) {
+    let style = lookup(kind, ref);
+    const seen = new Set();
+    while (style && !seen.has(style.self)) {
+      seen.add(style.self);
+      const propsEl = firstChild(style.element, 'Properties');
+      const found = propsEl ? firstChild(propsEl, tag) : null;
+      if (found) return found;
+      if (stopAttr && style.element.attrs[stopAttr] === 'true') return null;
+      style = lookup(kind, style.props.BasedOn);
+    }
+    return null;
+  }
+
+  return { registry, lookup, resolve, resolvePropertyElement };
 }
 
-// 样式组可嵌套（ParagraphStyleGroup），按文档顺序展开。
-function collectStyles(group, tag, out) {
+// 样式组可嵌套（ParagraphStyleGroup）。实测 InDesign doc.all*Styles 的顺序为：
+// 内置根样式（Name 以 $ID/ 开头）→ 各样式组内样式 → 其余用户根样式。
+function collectStyles(group, tag, out, prefixes) {
+  const builtins = [];
+  const groups = [];
+  const userRoot = [];
   for (const child of childElements(group)) {
-    if (child.name === tag) out.push(child);
-    else if (/StyleGroup$/.test(child.name)) collectStyles(child, tag, out);
+    if (child.name === tag) {
+      if (prefixes.length === 0 && String(child.attrs.Name || '').startsWith('$ID/')) builtins.push(child);
+      else userRoot.push(child);
+    } else if (/StyleGroup$/.test(child.name)) {
+      groups.push(child);
+    }
   }
+  for (const element of builtins) out.push({ element, prefixes });
+  for (const childGroup of groups) {
+    const groupName = String(childGroup.attrs.Name || '').replace(/^\$ID\//, '');
+    collectStyles(childGroup, tag, out, groupName ? [...prefixes, groupName] : prefixes);
+  }
+  for (const element of userRoot) out.push({ element, prefixes });
+}
+
+// IDML 里组内样式的 Name 带「组名:样式名」前缀；InDesign DOM style.name 不含组名。
+function stripStyleGroupPrefix(rawName, prefixes) {
+  let name = String(rawName || '');
+  if (!prefixes || !prefixes.length) return name;
+  const fullPrefix = `${prefixes.join(':')}:`;
+  if (name.startsWith(fullPrefix)) return name.slice(fullPrefix.length);
+  const lastPrefix = `${prefixes[prefixes.length - 1]}:`;
+  if (name.startsWith(lastPrefix)) return name.slice(lastPrefix.length);
+  return name;
+}
+
+const COMPOSITE_ENTRY_NAMES = {
+  '$ID/Kanji': '汉字',
+  '$ID/Punctuation': '标点',
+  '$ID/Symbols': '符号',
+  '$ID/Alphabetic': '罗马字',
+  '$ID/Roman': '罗马字',
+  '$ID/Numbers': '数字',
+  '$ID/Kana': '假名',
+};
+
+const COMPOSITE_BASE_ENTRY_NAMES = new Set([
+  '汉字', '标点', '符号', '罗马字', '数字',
+  'Kanji', 'Kana', 'Punctuation', 'Symbols', 'Roman', 'Numbers',
+]);
+
+// 读取 Resources/Fonts.xml 的复合字体，口径对齐 hi_composite_fonts.jsxinc。
+function readCompositeFonts(fontsRoot, fontWeightFor, safeStyleName) {
+  if (!fontsRoot) return [];
+  const out = [];
+  for (const cf of childElements(fontsRoot, 'CompositeFont')) {
+    const rawName = String(cf.attrs.Name || '').replace(/^\$ID\//, '');
+    if (!rawName || rawName.startsWith('[')) continue;
+    const record = {
+      name: rawName,
+      safeName: safeStyleName(rawName),
+      hasBoldCJK: false,
+      cjkWeight: '400',
+      romanWeight: '400',
+      entries: [],
+    };
+    for (const entryEl of childElements(cf, 'CompositeFontEntry')) {
+      const rawEntry = String(entryEl.attrs.Name || '');
+      const name = COMPOSITE_ENTRY_NAMES[rawEntry] || rawEntry.replace(/^\$ID\//, '');
+      const fontStyle = String(entryEl.attrs.FontStyle || '').replace(/^\$ID\//, '');
+      const weight = fontWeightFor(fontStyle) || '400';
+      if (name === '汉字') {
+        record.cjkWeight = weight;
+        record.hasBoldCJK = Number(weight) >= 700;
+      }
+      if (name === '罗马字') record.romanWeight = weight;
+      const entry = {
+        name,
+        fontStyle,
+        size: Number(entryEl.attrs.RelativeSize || 100),
+        weight,
+      };
+      const props = firstChild(entryEl, 'Properties');
+      const applied = props ? firstChild(props, 'AppliedFont') : null;
+      const family = applied ? textContent(applied).split('\t')[0] : '';
+      if (family) entry.appliedFont = family;
+      if (Number.isFinite(Number(entryEl.attrs.HorizontalScale))) entry.horizontalScale = Number(entryEl.attrs.HorizontalScale);
+      if (Number.isFinite(Number(entryEl.attrs.VerticalScale))) entry.verticalScale = Number(entryEl.attrs.VerticalScale);
+      if (Number.isFinite(Number(entryEl.attrs.BaselineShift))) entry.baselineShift = Number(entryEl.attrs.BaselineShift);
+      entry.scaleOption = entryEl.attrs.ScaleOption === 'true';
+      if (!COMPOSITE_BASE_ENTRY_NAMES.has(name) && entryEl.attrs.CustomCharacters) {
+        entry.customCharacters = entryEl.attrs.CustomCharacters;
+      }
+      record.entries.push(entry);
+    }
+    out.push(record);
+  }
+  return out;
 }
 
 module.exports = {
@@ -141,4 +251,5 @@ module.exports = {
   composerName,
   strokeTypeName,
   createStyleRegistry,
+  readCompositeFonts,
 };
