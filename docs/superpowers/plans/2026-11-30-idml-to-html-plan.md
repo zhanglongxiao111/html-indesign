@@ -57,7 +57,9 @@ worker（indd-utils）IDML 的结构差异另行验证：对同一份本地 `.in
 | `metadata.exportedAt`、`sourceDocument`、`previewDirectory` | 不比较 |
 | `placedAsset.preview` 等预览图路径 | 不比较；IDML 路径不生成预览 |
 | 颜色 | JSX 用 InDesign 色彩管理换算 CMYK/Lab，Node 用公式近似；按色差阈值比较（阈值实测后写进脚本） |
-| 坐标、尺寸 | 数值容差（初定 0.01pt，实测后调整） |
+| 坐标、尺寸 | 数值容差 0.01pt；字符串里的数字（CSS 值）同样按数值容差比较（ExtendScript 与 Node 浮点文本精度不同） |
+| 字体字段 | 标准答案机器没装的字体，InDesign 读回 `null`（`font.isValid=false`）；IDML 保留字体名。对比脚本把「期望 null、实际有值」的字体字段及 CSS 里的 `font-*` 声明计为容差，并单独计数 `toleratedMissingFonts` |
+| `document.name` | 取自文件名，不比较 |
 
 其他字段差异一律算缺陷。
 
@@ -112,6 +114,10 @@ worker（indd-utils）IDML 的结构差异另行验证：对同一份本地 `.in
 - [x] 2026-11-30 P1：`src/adapters/idml/audit/snapshot-diff.js` + `scripts/audit-idml-snapshot-diff.js` + 单测
 - [x] 2026-11-30 P2：零依赖 zip/XML 读入、页面/母版/图层/参考线、对象树、外框、z 序、标签。`lanshan-v6` 上 id、类型、外框、图层、参考线、页面 z 序全部对齐；总字段通过率 91.5%（剩余为文字/外观/图片字段）。已知小差：母版对象 `zIndex` 6 处有 4 处差 1
 - [ ] P0 补样本：人做 INDD、indd-utils 产出的 IDML
+- [x] 2026-11-30 P3–P5（含表格）：文字/段落/字符样式级联、色板（RGB 精确，CMYK/Lab 暂用设备公式）、外观、矢量路径、置入资源、表格。`lanshan-v6` 117,979 个字段 100% 对齐（1,071 个字体字段因标准答案机器缺字体按容差计，见 §5）
+- [x] 2026-11-30 worker IDML 稳健性：NAS 40 份（20 个项目）全部读通，无 XML 错误；常见 50–150 页 30–500ms；最大 262MB（内嵌图）2.7s、RSS 1.6GB → P7 需优化内存（跳过内嵌图片 / XMP 大字段）。读取器快照可直接走现有 `indesign-reverse-export.js --mode observation` 出 HTML（61 页样本 report ok）
+- [ ] worker 格式标准答案：InDesign 打开 worker IDML 会卡死（关闭「打开时检查链接」也无效），需改用 indd-utils 本地转换同一份 `.indd`（本机无 Rust 工具链，待定）
+- [ ] P6 剩余边界：串接文本框、锚定对象、路径文字、渐变羽化、`firstLineFont`、PDF 置入的 `pdfCrop` 口径（需带 PDF 置入的标准答案样本）、CMYK 色彩管理采样表
 - [ ] P3 文字
 - [ ] P4 外观
 - [ ] P5 图片
