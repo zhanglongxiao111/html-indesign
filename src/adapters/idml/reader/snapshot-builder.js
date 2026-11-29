@@ -229,18 +229,33 @@ function serializePage(page, index, spreadInfo, context, metaInfo = {}) {
     ? page.element.attrs.AppliedMaster
     : null;
   const appliedParentPageName = masterName(page.element.attrs.AppliedMaster, context);
+  const crossSpreadItems = (page.crossSpreadEntries || []).map((rec) => {
+    const serialized = serializeItem(rec.entry, context, {
+      page,
+      zIndex: rec.zIndex,
+      pageContext: null,
+      linkKeyPrefix: `page:${pageNo}:`,
+    });
+    return {
+      item: serialized,
+      compositing: rec.compositing,
+      groupMeta: rec.groupMeta,
+    };
+  });
   context.pageMeta.push({
     pageNo,
     pageLabel,
     spreadIndex: metaInfo.spreadIndex || 0,
     spreadId: spreadInfo.id,
     pageIndexInSpread: metaInfo.pageIndexInSpread || 0,
+    spreadPageCount: spreadInfo.pages.length,
     pageSide: resolvePageSide(page, metaInfo.pageIndexInSpread || 0, spreadInfo, context, { master: false }),
     width: bounds.width,
     height: bounds.height,
     appliedMasterSelf,
     appliedMasterName: appliedParentPageName,
     overrideIds: parseOverrideIds(page.element.attrs.OverrideList),
+    crossSpreadItems,
   });
   return {
     id: pageLabel,
@@ -336,6 +351,7 @@ function readSpread(spread, context, { master }) {
       spreadToPage: invert(pageToSpread),
       topEntries: [],
       allEntries: [],
+      crossSpreadEntries: [],
     };
   });
 
@@ -353,15 +369,70 @@ function readSpread(spread, context, { master }) {
   const ordered = topElements
     .map((element, xmlIndex) => ({ element, xmlIndex, layer: context.layerBySelf.get(element.attrs.ItemLayer) }))
     .sort((a, b) => (master ? 0 : (layerIndex(b.layer) - layerIndex(a.layer))) || (b.xmlIndex - a.xmlIndex));
-  for (const { element } of ordered) {
+  for (let ordIndex = 0; ordIndex < ordered.length; ordIndex += 1) {
+    const { element } = ordered[ordIndex];
     const entry = buildEntry(element, IDENTITY, null, spreadInfo, context, null);
     // 母版跨页的粘贴板对象也归入母版（HI.reverseParentPageItems 读 masterSpread.allPageItems）。
     const page = assignPage(entry.spreadBounds, pages) || (master ? pages[0] : null);
     if (!page) continue;
     page.topEntries.push(entry);
     collectAll(entry, page.allEntries);
+    if (!master && pages.length > 1) {
+      const zOrder = ordered.length - 1 - ordIndex;
+      collectCrossSpreadLeaves(entry, { opacity: 100, blendMode: null }, [], page, pages, zOrder, context);
+    }
   }
   return spreadInfo;
+}
+
+function collectCrossSpreadLeaves(node, compositing, groupStack, assignedPage, pages, zBase, context) {
+  if (!node || !node.reversible || GRAPHIC_TAGS.has(node.tag)) return;
+  const nonGraphicChildren = node.children.filter((child) => !GRAPHIC_TAGS.has(child.tag));
+  if (node.tag === 'Group' || nonGraphicChildren.length > 0) {
+    const visual = itemFields(node, context.fields, { page: assignedPage }).visualStyle || {};
+    const rawOp = Number(visual.opacity);
+    const hasOp = visual.opacity != null && Number.isFinite(rawOp) && rawOp >= 0 && rawOp < 100;
+    const blend = visual.blendMode && String(visual.blendMode).toUpperCase() !== 'NORMAL' ? visual.blendMode : null;
+    const nextComp = {
+      opacity: hasOp ? (compositing.opacity * rawOp) / 100 : compositing.opacity,
+      blendMode: blend || compositing.blendMode,
+    };
+    const nextStack = (hasOp || blend)
+      ? [...groupStack, { id: node.id, opacity: hasOp ? rawOp : 100, blendMode: blend }]
+      : groupStack;
+    for (let i = 0; i < node.children.length; i += 1) {
+      collectCrossSpreadLeaves(node.children[i], nextComp, nextStack, assignedPage, pages, zBase, context);
+    }
+    return;
+  }
+  if (!node.spreadBounds) return;
+  for (const otherPage of pages) {
+    if (otherPage === assignedPage) continue;
+    if (boundsOverlapPageInterior(node.spreadBounds, otherPage.spreadRect)) {
+      otherPage.crossSpreadEntries.push({
+        entry: node,
+        zIndex: zBase,
+        compositing,
+        groupMeta: groupStack,
+      });
+    }
+  }
+}
+
+function boundsOverlapPageInterior(bounds, rect) {
+  if (!bounds || !rect) return false;
+  const eps = 1e-3;
+  const x0 = bounds.x;
+  const x1 = bounds.x + Math.max(0, bounds.width);
+  const y0 = bounds.y;
+  const y1 = bounds.y + Math.max(0, bounds.height);
+  const rx0 = rect.x;
+  const rx1 = rect.x + rect.width;
+  const ry0 = rect.y;
+  const ry1 = rect.y + rect.height;
+  const xOverlap = bounds.width > eps ? (x1 > rx0 + eps && x0 < rx1 - eps) : (x0 >= rx0 - eps && x0 <= rx1 + eps);
+  const yOverlap = bounds.height > eps ? (y1 > ry0 + eps && y0 < ry1 - eps) : (y0 >= ry0 - eps && y0 <= ry1 + eps);
+  return xOverlap && yOverlap;
 }
 
 function layerIndex(layer) {

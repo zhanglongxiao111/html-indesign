@@ -19,6 +19,7 @@ const {
   positiveNumberOrNull,
   fontRecord,
   fontWeightFor,
+  sanitizeCssFontFamily,
 } = require('./text');
 const { tableData } = require('./tables');
 
@@ -711,7 +712,8 @@ function paragraphStyleCss(read, context, style) {
   const owner = { styleKind: 'paragraph', styleName: style.name };
   const family = read('AppliedFont');
   const font = family ? fontRecord(family, read('FontStyle')) : null;
-  if (font && font.fontFamily) css.push(`font-family:'${font.fontFamily}',sans-serif`);
+  const safeFont = font ? sanitizeCssFontFamily(font.fontFamily) : '';
+  if (safeFont) css.push(`font-family:'${safeFont}',sans-serif`);
   if (font && font.fontWeight) css.push(`font-weight:${font.fontWeight}`);
   if (font && font.fontStyle) css.push(`font-style:${font.fontStyle}`);
   pushCssNumber(css, 'font-size', read('PointSize'), 'pt');

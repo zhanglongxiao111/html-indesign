@@ -119,7 +119,7 @@ function resolveFontStack(family, compositeFonts) {
     return { cssFamilyStack: FONT_POLICY_MAP[key], mapped: true, isComposite: Boolean(composite) };
   }
   const stripped = raw.replace(/\s*\((?:TT|OTF|T1|CFF)\)\s*$/i, '').trim();
-  const safeName = stripped.replace(/["'\\;{}<>]/g, '').replace(/\b(?:url|expression)\s*\(/gi, '').trim() || 'sans-serif';
+  const safeName = stripped.split(/["'\\;{}<>:\r\n\f\0]/)[0].replace(/\b(?:url|expression|import)\s*\(/gi, '').trim() || 'sans-serif';
   return {
     cssFamilyStack: `"${safeName}", "Microsoft YaHei", Arial, sans-serif`,
     mapped: false,
@@ -228,6 +228,7 @@ function buildPreviewOutput(model, options = {}) {
   const { fonts, fontWarnings, stackByFamily } = buildFontInventory(model, options);
   const linksByItemId = options.linksByItemId || {};
   const masterSourceByItemId = options.masterSourceByItemId || {};
+  const tableMixedTextByItemId = options.tableMixedTextByItemId || {};
   const pageMetaList = options.pageMeta || [];
 
   const assetSlots = [];
@@ -248,6 +249,7 @@ function buildPreviewOutput(model, options = {}) {
       assetSlots,
       linksByItemId,
       masterSourceByItemId,
+      tableMixedTextByItemId,
       stackByFamily,
       compositeFonts,
     };
@@ -359,6 +361,8 @@ function buildPreviewCss(model, stackByFamily, compositeFonts) {
     '    .id-asset-slot > img.id-asset-slot-img { display: block; border: 0; }',
     '    .id-asset-slot > img.id-asset-slot-img[src=""] { opacity: 0; }',
     '    .id-master-item { pointer-events: none; }',
+    '    .id-table-mixed-text { margin: 0 0 4px 0; }',
+    '    .id-table-mixed-inner { width: 100%; border-collapse: collapse; table-layout: fixed; }',
   ].join('\n');
   return `${mappedBase}\n${previewRules}\n`;
 }
@@ -419,6 +423,16 @@ function renderPreviewItem(item, model, ctx) {
 
   if (tag === 'table') {
     const tableHtml = rewriteFontFamiliesInHtmlStyles(renderTableContent(item, model), ctx.stackByFamily, ctx.compositeFonts);
+    const mixed = ctx.tableMixedTextByItemId && ctx.tableMixedTextByItemId[itemId];
+    if (mixed && (mixed.beforeText || mixed.afterText)) {
+      const renderMixedBlock = (txt) => `<p class="id-table-mixed-text">${escapeHtml(txt).replace(/\r\n|\r|\n/g, '<br>')}</p>`;
+      const parts = [
+        mixed.beforeText ? renderMixedBlock(mixed.beforeText) : '',
+        `<table class="id-table-mixed-inner">${tableHtml}</table>`,
+        mixed.afterText ? renderMixedBlock(mixed.afterText) : '',
+      ].filter(Boolean).join('');
+      return `  <div ${attrs.join(' ')}>${parts}</div>`;
+    }
     return `  <table ${attrs.join(' ')}>${tableHtml}</table>`;
   }
   if (tag === 'figure') {
@@ -496,8 +510,9 @@ function containerTagForItem(item) {
 function registerAssetSlot(item, masterInfo, ctx) {
   ctx.slotSeq += 1;
   const slotId = `p${ctx.pageNo}-s${ctx.slotSeq}`;
-  const linkKey = masterInfo ? masterInfo.linkKey : item.id;
-  const rawLink = ctx.linksByItemId[linkKey] || null;
+  const rawLink = masterInfo
+    ? (ctx.linksByItemId[masterInfo.linkKey] || null)
+    : (ctx.linksByItemId[`page:${ctx.pageNo}:${item.id}`] || ctx.linksByItemId[item.id] || null);
   const asset = item.asset || {};
 
   const frame = roundBounds(item.bounds || { x: 0, y: 0, width: 0, height: 0 });
@@ -616,8 +631,10 @@ const UNSAFE_CSS_PATTERNS = [
   { name: 'script_tag', re: /<\s*script\b/i },
   { name: 'css_import', re: /@import\b/i },
   { name: 'css_expression', re: /expression\s*\(/i },
+  { name: 'css_behavior', re: /\b(?:behavior|-moz-binding)\s*:/i },
   { name: 'css_dangerous_scheme', re: DANGEROUS_SCHEME_RE },
-  { name: 'css_external_url', re: /url\s*\(\s*["']?\s*(?:https?:|file:|\/\/|javascript:|vbscript:|data\s*:\s*text\/html)/i },
+  // 预览 CSS 不允许任何非内部锚点(#...)的 url(...)，彻底阻断外部或相对网络/文件加载。
+  { name: 'css_external_url', re: /url\s*\(\s*["']?\s*(?!#)/i },
 ];
 const HTML_TAG_RE = /<\s*(\/?)\s*([a-zA-Z][a-zA-Z0-9:-]*)([^>]*)>/g;
 const HTML_ATTR_RE = /([a-zA-Z_:][a-zA-Z0-9_.:-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
@@ -628,10 +645,33 @@ function unsafeOutputError(reason, location) {
   return error;
 }
 
+// 解码 HTML 字符实体（含十进制与十六进制数字实体），防止 style 属性中利用实体绕过 CSS 扫描。
+function decodeHtmlEntities(value) {
+  return unescapeAttr(value)
+    .replace(/&#x([0-9a-fA-F]+);?/g, (_, hex) => safeFromCodePoint(parseInt(hex, 16)))
+    .replace(/&#([0-9]+);?/g, (_, dec) => safeFromCodePoint(parseInt(dec, 10)));
+}
+
+function safeFromCodePoint(cp) {
+  if (!Number.isFinite(cp) || cp <= 0 || cp > 0x10ffff) return '\ufffd';
+  return String.fromCodePoint(cp);
+}
+
+// 按 CSS Syntax Level 3 解码注释与反斜杠转义（如 u\72l( 或 \u\r\l(），确保安全门禁无法被 CSS 转义绕过。
+function decodeCssEscapes(cssText) {
+  return String(cssText || '')
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/\\([0-9a-fA-F]{1,6})[ \t\r\n\f]?/g, (_, hex) => safeFromCodePoint(parseInt(hex, 16)))
+    .replace(/\\([^\r\n\f0-9a-fA-F])/g, '$1');
+}
+
 function assertSafeCss(cssText, location) {
-  const text = String(cssText || '');
-  for (const pattern of UNSAFE_CSS_PATTERNS) {
-    if (pattern.re.test(text)) throw unsafeOutputError(pattern.name, location);
+  const raw = String(cssText || '');
+  const decoded = decodeCssEscapes(raw);
+  for (const candidate of [raw, decoded]) {
+    for (const pattern of UNSAFE_CSS_PATTERNS) {
+      if (pattern.re.test(candidate)) throw unsafeOutputError(pattern.name, location);
+    }
   }
 }
 
@@ -660,7 +700,7 @@ function assertSafePreviewOutput(stylesCss, pages) {
           throw unsafeOutputError(`event_handler:${attrName}`, location);
         }
         if (attrName === 'style') {
-          assertSafeCss(attrValue, location);
+          assertSafeCss(decodeHtmlEntities(attrValue), location);
           continue;
         }
         if (URL_ATTR_NAMES.has(attrName)) {

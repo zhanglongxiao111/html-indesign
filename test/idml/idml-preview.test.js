@@ -615,3 +615,167 @@ test('facing-page opening single right-hand page selects right master page and g
     assert.equal(blendMatches.length, 2, `expected 2 children with mix-blend-mode:multiply, got ${blendMatches.length}\n${page1}`);
   });
 });
+
+test('CSS injection via untrusted AppliedFont (including CSS hex escapes like u\\72l) is sanitized and blocked by safety gate', () => {
+  const evilFont = 'Arial";background-image:u\\72l(https://example.invalid/leak);font-family:"Arial';
+  const designmapXml = [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<Document xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging" Self="d" Name="evil-font.indd">',
+    '  <Layer Self="ul1" Name="图层 1" Visible="true" Printable="true"/>',
+    '  <idPkg:Fonts src="Resources/Fonts.xml"/>',
+    '  <idPkg:Graphic src="Resources/Graphic.xml"/>',
+    '  <idPkg:Styles src="Resources/Styles.xml"/>',
+    '  <idPkg:Preferences src="Resources/Preferences.xml"/>',
+    '  <idPkg:Spread src="Spreads/Spread_us1.xml"/>',
+    '  <idPkg:Story src="Stories/Story_s1.xml"/>',
+    '</Document>',
+  ].join('\n');
+  const stylesXml = [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<idPkg:Styles xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">',
+    '  <RootParagraphStyleGroup Self="rps">',
+    '    <ParagraphStyle Self="ParagraphStyle/Evil" Name="Evil" PointSize="14">',
+    `      <Properties><AppliedFont type="string">${evilFont.replace(/&/g, '&amp;').replace(/"/g, '&quot;')}</AppliedFont></Properties>`,
+    '    </ParagraphStyle>',
+    '  </RootParagraphStyleGroup>',
+    '  <RootCharacterStyleGroup Self="rcs"/>',
+    '  <RootObjectStyleGroup Self="ros"/>',
+    '</idPkg:Styles>',
+  ].join('\n');
+  const spreadXml = [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<idPkg:Spread xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">',
+    '  <Spread Self="us1" ItemTransform="1 0 0 1 0 0">',
+    '    <Page Self="up1" Name="1" GeometricBounds="0 0 600 800" ItemTransform="1 0 0 1 0 0"/>',
+    '    <TextFrame Self="u201" ParentStory="s1" ItemLayer="ul1" ItemTransform="1 0 0 1 0 0">',
+    `      ${rectPath(20, 20, 400, 100)}`,
+    '    </TextFrame>',
+    '  </Spread>',
+    '</idPkg:Spread>',
+  ].join('\n');
+  const storyXml = [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<idPkg:Story xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">',
+    '  <Story Self="s1"><ParagraphStyleRange AppliedParagraphStyle="ParagraphStyle/Evil"><CharacterStyleRange><Content>Safe Text</Content></CharacterStyleRange></ParagraphStyleRange></Story>',
+    '</idPkg:Story>',
+  ].join('\n');
+  const zip = buildZip([
+    { name: 'mimetype', data: 'application/vnd.adobe.indesign-idml-package', method: 0 },
+    { name: 'designmap.xml', data: designmapXml },
+    { name: 'Resources/Fonts.xml', data: '<?xml version="1.0"?><idPkg:Fonts xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging"/>' },
+    { name: 'Resources/Graphic.xml', data: '<?xml version="1.0"?><idPkg:Graphic xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging"/>' },
+    { name: 'Resources/Styles.xml', data: stylesXml },
+    { name: 'Resources/Preferences.xml', data: '<?xml version="1.0"?><idPkg:Preferences xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging"><TextFramePreference TextColumnCount="1"/></idPkg:Preferences>' },
+    { name: 'Spreads/Spread_us1.xml', data: spreadXml },
+    { name: 'Stories/Story_s1.xml', data: storyXml },
+  ]);
+
+  withTempDir((tmp) => {
+    const outDir = path.join(tmp, 'evil-font-out');
+    const res = convertIdmlToPreviewHtml({ inputBuffer: zip, outDir, converterVersion: '0.2.17' });
+    assert.equal(res.ok, true);
+    const stylesCss = fs.readFileSync(path.join(outDir, 'styles.css'), 'utf8');
+    const page1 = fs.readFileSync(path.join(outDir, 'pages', '1.html'), 'utf8');
+    assert.doesNotMatch(stylesCss, /background-image|example\.invalid/i);
+    assert.doesNotMatch(page1, /background-image|example\.invalid/i);
+  });
+
+  // 安全门禁本身必须解码 CSS 转义（u\72l(）与 HTML 字符实体（&#x75;rl(）并拦截
+  assert.throws(
+    () => assertSafePreviewOutput('.a { background-image: u\\72l(https://evil.example/x); }', [{ pageNo: 1, html: '<section></section>' }]),
+    (err) => err && err.code === 'IDML_PREVIEW_UNSAFE_OUTPUT',
+  );
+  assert.throws(
+    () => assertSafePreviewOutput('', [{ pageNo: 1, html: '<section><p style="background:&#x75;\\72l(https://evil.example/x)">x</p></section>' }]),
+    (err) => err && err.code === 'IDML_PREVIEW_UNSAFE_OUTPUT',
+  );
+});
+
+test('mixed text + table in one TextFrame preserves text before/after table and emits warning, and cross-spread Group distributes children to each page', () => {
+  const designmapXml = [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<Document xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging" Self="d" Name="cross-and-mixed.indd">',
+    '  <Layer Self="ul1" Name="图层 1" Visible="true" Printable="true"/>',
+    '  <idPkg:Fonts src="Resources/Fonts.xml"/>',
+    '  <idPkg:Graphic src="Resources/Graphic.xml"/>',
+    '  <idPkg:Styles src="Resources/Styles.xml"/>',
+    '  <idPkg:Preferences src="Resources/Preferences.xml"/>',
+    '  <idPkg:Spread src="Spreads/Spread_us1.xml"/>',
+    '  <idPkg:Story src="Stories/Story_left.xml"/>',
+    '  <idPkg:Story src="Stories/Story_right.xml"/>',
+    '  <idPkg:Story src="Stories/Story_mixed.xml"/>',
+    '</Document>',
+  ].join('\n');
+  const spreadXml = [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<idPkg:Spread xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">',
+    '  <Spread Self="us1" BindingLocation="1" ItemTransform="1 0 0 1 0 0">',
+    '    <Page Self="up1" Name="1" GeometricBounds="0 0 600 800" ItemTransform="1 0 0 1 0 0"/>',
+    '    <Page Self="up2" Name="2" GeometricBounds="0 0 600 800" ItemTransform="1 0 0 1 800 0"/>',
+    // 跨中缝编组：子项 u201 落在第 1 页 (x=650..750)，子项 u202 落在第 2 页 (x=850..950)，大跨页框 u203 横跨中缝 (x=700..900)
+    '    <Group Self="u200" ItemLayer="ul1" ItemTransform="1 0 0 1 0 0">',
+    '      <TextFrame Self="u201" ParentStory="left" ItemLayer="ul1" ItemTransform="1 0 0 1 0 0">',
+    `        ${rectPath(650, 40, 750, 90)}`,
+    '      </TextFrame>',
+    '      <TextFrame Self="u202" ParentStory="right" ItemLayer="ul1" ItemTransform="1 0 0 1 0 0">',
+    `        ${rectPath(850, 40, 950, 90)}`,
+    '      </TextFrame>',
+    '    </Group>',
+    '    <TextFrame Self="u204" ParentStory="mixed" ItemLayer="ul1" ItemTransform="1 0 0 1 0 0">',
+    `      ${rectPath(40, 120, 400, 360)}`,
+    '    </TextFrame>',
+    '  </Spread>',
+    '</idPkg:Spread>',
+  ].join('\n');
+  const mixedStoryXml = [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<idPkg:Story xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">',
+    '  <Story Self="mixed">',
+    '    <ParagraphStyleRange AppliedParagraphStyle="ParagraphStyle/Body">',
+    '      <CharacterStyleRange><Content>BEFORE-TABLE</Content><Br/></CharacterStyleRange>',
+    '      <CharacterStyleRange>',
+    '        <Table Self="ut1" BodyRowCount="1" ColumnCount="1" HeaderRowCount="0" FooterRowCount="0">',
+    '          <Row Self="ut1r0" SingleRowHeight="24"/><Column Self="ut1c0" SingleColumnWidth="120"/>',
+    '          <Cell Self="ut1_0_0" Name="0:0" RowSpan="1" ColumnSpan="1"><ParagraphStyleRange><CharacterStyleRange><Content>CELL-VAL</Content></CharacterStyleRange></ParagraphStyleRange></Cell>',
+    '        </Table>',
+    '      </CharacterStyleRange>',
+    '      <CharacterStyleRange><Br/><Content>AFTER-TABLE</Content></CharacterStyleRange>',
+    '    </ParagraphStyleRange>',
+    '  </Story>',
+    '</idPkg:Story>',
+  ].join('\n');
+  const mkStory = (self, txt) => `<?xml version="1.0"?><idPkg:Story xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging"><Story Self="${self}"><ParagraphStyleRange AppliedParagraphStyle="ParagraphStyle/Body"><CharacterStyleRange><Content>${txt}</Content></CharacterStyleRange></ParagraphStyleRange></Story></idPkg:Story>`;
+  const zip = buildZip([
+    { name: 'mimetype', data: 'application/vnd.adobe.indesign-idml-package', method: 0 },
+    { name: 'designmap.xml', data: designmapXml },
+    { name: 'Resources/Fonts.xml', data: '<?xml version="1.0"?><idPkg:Fonts xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging"><FontFamily Self="di1" Name="微软雅黑"><Font Self="di1f1" FontFamily="微软雅黑" FontStyleName="Regular"/></FontFamily></idPkg:Fonts>' },
+    { name: 'Resources/Graphic.xml', data: '<?xml version="1.0"?><idPkg:Graphic xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging"/>' },
+    { name: 'Resources/Styles.xml', data: '<?xml version="1.0"?><idPkg:Styles xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging"><RootParagraphStyleGroup Self="rps"><ParagraphStyle Self="ParagraphStyle/Body" Name="Body" PointSize="14"><Properties><AppliedFont type="string">微软雅黑</AppliedFont></Properties></ParagraphStyle></RootParagraphStyleGroup><RootCharacterStyleGroup Self="rcs"/><RootObjectStyleGroup Self="ros"/></idPkg:Styles>' },
+    { name: 'Resources/Preferences.xml', data: '<?xml version="1.0"?><idPkg:Preferences xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging"><DocumentPreference FacingPages="true"/><TextFramePreference TextColumnCount="1"/></idPkg:Preferences>' },
+    { name: 'Spreads/Spread_us1.xml', data: spreadXml },
+    { name: 'Stories/Story_left.xml', data: mkStory('left', 'LEFT-GROUP-CHILD') },
+    { name: 'Stories/Story_right.xml', data: mkStory('right', 'RIGHT-GROUP-CHILD') },
+    { name: 'Stories/Story_mixed.xml', data: mixedStoryXml },
+  ]);
+
+  withTempDir((tmp) => {
+    const outDir = path.join(tmp, 'cross-out');
+    const res = convertIdmlToPreviewHtml({ inputBuffer: zip, outDir, converterVersion: '0.2.17' });
+    assert.equal(res.status, 'partial');
+    assert.ok(res.warnings.some((w) => w.code === 'IDML_TABLE_MIXED_TEXT_APPROXIMATED'));
+
+    const page1 = fs.readFileSync(path.join(outDir, 'pages', '1.html'), 'utf8');
+    const page2 = fs.readFileSync(path.join(outDir, 'pages', '2.html'), 'utf8');
+    // 跨页编组：左子项在第 1 页、右子项在第 2 页（且局部坐标为 left:50px，不再滞留第 1 页）
+    assert.match(page1, /LEFT-GROUP-CHILD/);
+    assert.doesNotMatch(page1, /RIGHT-GROUP-CHILD/);
+    assert.match(page2, /RIGHT-GROUP-CHILD/);
+    assert.match(page2, /left:50px/);
+    assert.doesNotMatch(page2, /LEFT-GROUP-CHILD/);
+    // 同框混排正文 + 表格：表前正文、表格、表后正文按顺序完整保留
+    const iBefore = page1.indexOf('BEFORE-TABLE');
+    const iCell = page1.indexOf('CELL-VAL');
+    const iAfter = page1.indexOf('AFTER-TABLE');
+    assert.ok(iBefore >= 0 && iCell > iBefore && iAfter > iCell, `unexpected order in page1: ${page1}`);
+  });
+});

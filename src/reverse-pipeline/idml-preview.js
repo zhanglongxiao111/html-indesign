@@ -7,6 +7,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { readIdmlSnapshot } = require('../adapters/idml');
+const { sanitizeCssFontFamily } = require('../adapters/idml/reader/text');
 const { reverseSnapshotToSemanticModel } = require('../adapters/indesign/normalizer/snapshot-to-model');
 const { writeIdmlPreviewPackage, buildPreviewOutput } = require('../writers/html/idml-preview-writer');
 
@@ -57,6 +58,7 @@ function convertIdmlToPreviewHtml(options = {}) {
   const {
     preparedSnapshot,
     masterSourceByItemId,
+    tableMixedTextByItemId,
     usedFonts,
     previewWarnings,
   } = preparePreviewSnapshot(snapshot, meta);
@@ -72,6 +74,7 @@ function convertIdmlToPreviewHtml(options = {}) {
     pageMeta: meta.pages,
     linksByItemId: meta.linksByItemId,
     masterSourceByItemId,
+    tableMixedTextByItemId,
     declaredFonts: meta.declaredFonts,
     usedFonts,
     warnings: [...warnings, ...previewWarnings],
@@ -104,6 +107,7 @@ function preparePreviewSnapshot(snapshot, meta = {}) {
   const mastersBySelf = meta.masters || {};
   const pageMetaList = meta.pages || [];
   const masterSourceByItemId = {};
+  const tableMixedTextByItemId = {};
   const usedFontsMap = new Map();
   const previewWarnings = [];
 
@@ -145,24 +149,51 @@ function preparePreviewSnapshot(snapshot, meta = {}) {
           isPage: 0,
           masterDepth: depth,
           origZ: Number.isFinite(Number(item.zIndex)) ? Number(item.zIndex) : 0,
-          item: stripLabels({ ...item, id: prefixedId }),
+          item: sanitizeItemForPreview(stripLabels({ ...item, id: prefixedId })),
         });
       }
     });
 
-    // 2) 页面自身对象（展平 Group）
+    // 2) 页面自身对象（展平 Group；多页跨页时排除完全落在相邻页的同组子项）
+    const pageW = Number(page.bounds && page.bounds.width) || 0;
+    const pageH = Number(page.bounds && page.bounds.height) || 0;
+    const isMultiPageSpread = Number(pageMeta.spreadPageCount || 1) > 1;
     const flatPageItems = flattenItemsForPreview(
       page.items || [],
       page.auditItems || [],
       { overrideSet: null, threadedSet, pageNo, warnings: previewWarnings },
     );
+    const seenPageOriginalIds = new Set();
     for (const item of flatPageItems) {
+      if (isMultiPageSpread && !intersectsPageInterior(item.bounds, pageW, pageH)) continue;
+      if (item.id) seenPageOriginalIds.add(String(item.id));
       rankedEntries.push({
         layerRank: layerRank(item.layerName, layerRankByName),
         isPage: 1,
         masterDepth: 0,
         origZ: Number.isFinite(Number(item.zIndex)) ? Number(item.zIndex) : 0,
-        item: stripLabels({ ...item }),
+        item: sanitizeItemForPreview(stripLabels({ ...item })),
+      });
+    }
+
+    // 2b) 多页跨页中来自相邻页归属的跨页编组子项或跨中缝对象（已按本页坐标系投影）
+    for (const rec of pageMeta.crossSpreadItems || []) {
+      const rawItem = rec && rec.item;
+      if (!rawItem) continue;
+      const origId = String(rawItem.id || '');
+      if (origId && seenPageOriginalIds.has(origId)) continue;
+      if (origId) seenPageOriginalIds.add(origId);
+      let adjusted = rawItem;
+      if (threadedSet.has(origId)) {
+        adjusted = { ...adjusted, text: '', textRuns: [], textStyle: null, table: null };
+      }
+      adjusted = applyInheritedCompositing(adjusted, rec.compositing);
+      rankedEntries.push({
+        layerRank: layerRank(adjusted.layerName, layerRankByName),
+        isPage: 1,
+        masterDepth: 0,
+        origZ: Number.isFinite(Number(adjusted.zIndex)) ? Number(adjusted.zIndex) : 0,
+        item: sanitizeItemForPreview(stripLabels({ ...adjusted })),
       });
     }
 
@@ -193,6 +224,17 @@ function preparePreviewSnapshot(snapshot, meta = {}) {
         id: itemId,
         zIndex: idx + 1,
       };
+      // 检测含表格的文本框中是否同时存在表格前后的正文，记录供预览写出器保留并发出告警。
+      const mixedText = extractTableMixedText(finalItem);
+      if (mixedText) {
+        tableMixedTextByItemId[itemId] = mixedText;
+        previewWarnings.push({
+          code: 'IDML_TABLE_MIXED_TEXT_APPROXIMATED',
+          message: `TextFrame ${itemId} mixes body text and a table; rendered text before/after table sequentially.`,
+          source: 'idml-preview',
+          details: { pageNo, itemId },
+        });
+      }
       collectFontsFromItem(finalItem, pageNo, usedFontsMap);
       return finalItem;
     });
@@ -226,6 +268,7 @@ function preparePreviewSnapshot(snapshot, meta = {}) {
   return {
     preparedSnapshot,
     masterSourceByItemId,
+    tableMixedTextByItemId,
     usedFonts: [...usedFontsMap.values()].map((entry) => ({
       family: entry.family,
       styles: [...entry.styles].sort(),
@@ -397,6 +440,71 @@ function intersectsPageBounds(bounds, pageWidth, pageHeight) {
   const right = x + Math.max(0, w);
   const bottom = y + Math.max(0, h);
   return right >= 0 && x <= pageWidth && bottom >= 0 && y <= pageHeight;
+}
+
+// 严格页面内部交集判定（排除仅在跨页中缝贴边相切的相邻页对象）。
+function intersectsPageInterior(bounds, pageWidth, pageHeight) {
+  if (!bounds || pageWidth <= 0 || pageHeight <= 0) return true;
+  const eps = 1e-3;
+  const x = Number(bounds.x);
+  const y = Number(bounds.y);
+  const w = Math.max(0, Number(bounds.width));
+  const h = Math.max(0, Number(bounds.height));
+  if (![x, y, w, h].every(Number.isFinite)) return true;
+  const xOverlap = w > eps ? (x + w > eps && x < pageWidth - eps) : (x >= -eps && x <= pageWidth + eps);
+  const yOverlap = h > eps ? (y + h > eps && y < pageHeight - eps) : (y >= -eps && y <= pageHeight + eps);
+  return xOverlap && yOverlap;
+}
+
+function extractTableMixedText(item) {
+  if (!item || !item.table || typeof item.text !== 'string') return null;
+  const markerIndex = item.text.indexOf('\u0016');
+  const cleanSegment = (value) => String(value || '')
+    .replace(/\u0016/g, '')
+    .replace(/[\u0003-\u0007]/g, '')
+    .replace(/^\s+|\s+$/g, '');
+  const beforeText = markerIndex >= 0 ? cleanSegment(item.text.slice(0, markerIndex)) : cleanSegment(item.text);
+  const afterText = markerIndex >= 0 ? cleanSegment(item.text.slice(markerIndex + 1)) : '';
+  if (!beforeText && !afterText) return null;
+  return { beforeText, afterText };
+}
+
+function sanitizeTextStyleFonts(textStyle) {
+  if (!textStyle || typeof textStyle !== 'object' || !textStyle.fontFamily) return textStyle;
+  const safe = sanitizeCssFontFamily(textStyle.fontFamily);
+  if (safe === textStyle.fontFamily) return textStyle;
+  return { ...textStyle, fontFamily: safe };
+}
+
+function sanitizeItemForPreview(item) {
+  if (!item || typeof item !== 'object') return item;
+  const next = { ...item };
+  if (next.firstLineFont) next.firstLineFont = sanitizeCssFontFamily(next.firstLineFont);
+  if (next.textStyle) next.textStyle = sanitizeTextStyleFonts(next.textStyle);
+  if (Array.isArray(next.textRuns) && next.textRuns.length) {
+    next.textRuns = next.textRuns.map((run) => (
+      run && run.textStyle ? { ...run, textStyle: sanitizeTextStyleFonts(run.textStyle) } : run
+    ));
+  }
+  if (next.table && Array.isArray(next.table.rows)) {
+    next.table = {
+      ...next.table,
+      rows: next.table.rows.map((row) => ({
+        ...row,
+        cells: (row.cells || []).map((cell) => {
+          if (!cell) return cell;
+          return {
+            ...cell,
+            textStyle: sanitizeTextStyleFonts(cell.textStyle),
+            runs: Array.isArray(cell.runs)
+              ? cell.runs.map((run) => (run && run.textStyle ? { ...run, textStyle: sanitizeTextStyleFonts(run.textStyle) } : run))
+              : cell.runs,
+          };
+        }),
+      })),
+    };
+  }
+  return next;
 }
 
 function stripLabels(item) {

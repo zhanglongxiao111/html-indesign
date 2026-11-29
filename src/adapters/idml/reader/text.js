@@ -356,9 +356,19 @@ function runSignature(characterStyle, s) {
     s.fillColor || '', s.tracking || '', s.capitalization || '', s.strokeColor || '', s.strokeWeight || ''].join('|');
 }
 
+function sanitizeCssFontFamily(family) {
+  const text = String(family || '');
+  // 合法字体名不含引号、反斜杠、分号、冒号、花括号或换行；一旦出现即截断防止 CSS 声明逃逸注入。
+  const cut = text.split(/["'\\;{}<>:\r\n\f\0]/)[0];
+  return cut
+    .replace(/\b(?:url|expression|import)\s*\(/gi, '')
+    .trim();
+}
+
 function textStyleCss(style) {
   const css = [];
-  if (style.fontFamily) css.push(`font-family:"${style.fontFamily}", Arial, sans-serif`);
+  const safeFont = sanitizeCssFontFamily(style.fontFamily);
+  if (safeFont) css.push(`font-family:"${safeFont}", Arial, sans-serif`);
   if (style.fontWeight) css.push(`font-weight:${style.fontWeight}`);
   if (style.fontStyle) css.push(`font-style:${style.fontStyle}`);
   if (style.pointSize !== null) css.push(`font-size:${style.pointSize}px`);
@@ -458,4 +468,5 @@ module.exports = {
   positiveNumberOrNull,
   fontWeightFor,
   fontStyleFor,
+  sanitizeCssFontFamily,
 };
