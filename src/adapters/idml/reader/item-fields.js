@@ -36,6 +36,7 @@ function createFieldContext(pkg, options = {}) {
     pkg,
     notes: [],
     fontsRoot,
+    resolveTextVariables: Boolean(options.resolveTextVariables),
     styles: createStyleRegistry(stylesRoot),
     props(element) {
       if (!element) return {};
@@ -343,7 +344,9 @@ function detectUnsupportedFeatures(entry, context, pageContext, textFields) {
     if (feature === 'Table') continue;
     const code = feature === 'AnchoredObject'
       ? 'IDML_ANCHORED_OBJECT_UNSUPPORTED'
-      : (feature === 'Footnote' ? 'IDML_FOOTNOTE_UNSUPPORTED' : 'IDML_STORY_FEATURE_APPROXIMATED');
+      : (feature === 'Footnote'
+        ? 'IDML_FOOTNOTE_UNSUPPORTED'
+        : (feature === 'TextVariable' ? 'IDML_TEXT_VARIABLE_UNSUPPORTED' : 'IDML_STORY_FEATURE_APPROXIMATED'));
     warnings.push({
       code,
       message: `Story feature ${feature} on item ${entry.id} is approximated or omitted.`,

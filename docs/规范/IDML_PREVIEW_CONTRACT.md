@@ -228,6 +228,7 @@ CLI 在所有运行路径（成功、部分成功、失败）均向 `stdout` 输
 | `IDML_TEXT_ON_PATH_UNSUPPORTED` | 路径文字（`TextPath`） | 保留路径外框并记警告 |
 | `IDML_THREADED_TEXT_APPROXIMATED` | 串接文本框（无排版引擎无法精确重折行分框） | 首页/首框保留故事文本，续框保留框体样式并清空重复文本 |
 | `IDML_ANCHORED_OBJECT_UNSUPPORTED` | 锚定内联对象 | 记警告，主体文字照常输出 |
+| `IDML_TEXT_VARIABLE_UNSUPPORTED` | 无 `ResultText` 缓存值的文本变量实例 | 有 `ResultText` 时直接展示缓存文本，缺失时记警告并省略不可见控制符 |
 | `IDML_FOOTNOTE_UNSUPPORTED` | 脚注 | 记警告 |
 
 ### 9.2 致命错误码（触发 `status: "error"` / 退出码 `1`）

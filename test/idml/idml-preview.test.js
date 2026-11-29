@@ -937,3 +937,84 @@ test('child master OverrideList suppresses hidden ancestor master items and rota
     assert.match(page1, /ROTATED-SIDE-LABEL/);
   });
 });
+
+test('TextVariableInstance uses ResultText or emits warning, and Regular run after Bold Italic resets weight and style', () => {
+  const designmapXml = [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<Document xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging" Self="d" Name="var-and-reset.indd">',
+    '  <Layer Self="ul1" Name="图层 1" Visible="true" Printable="true"/>',
+    '  <idPkg:Fonts src="Resources/Fonts.xml"/>',
+    '  <idPkg:Graphic src="Resources/Graphic.xml"/>',
+    '  <idPkg:Styles src="Resources/Styles.xml"/>',
+    '  <idPkg:Preferences src="Resources/Preferences.xml"/>',
+    '  <idPkg:Spread src="Spreads/Spread_us1.xml"/>',
+    '  <idPkg:Story src="Stories/Story_s1.xml"/>',
+    '  <idPkg:Story src="Stories/Story_s2.xml"/>',
+    '</Document>',
+  ].join('\n');
+  const spread1 = [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<idPkg:Spread xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">',
+    '  <Spread Self="us1" ItemTransform="1 0 0 1 0 0">',
+    '    <Page Self="up1" Name="1" GeometricBounds="0 0 600 800" ItemTransform="1 0 0 1 0 0"/>',
+    '    <TextFrame Self="u200" ParentStory="s1" ItemLayer="ul1" ItemTransform="1 0 0 1 0 0">',
+    `      ${rectPath(20, 20, 400, 80)}`,
+    '    </TextFrame>',
+    '    <TextFrame Self="u201" ParentStory="s2" ItemLayer="ul1" ItemTransform="1 0 0 1 0 0">',
+    `      ${rectPath(20, 120, 400, 200)}`,
+    '    </TextFrame>',
+    '  </Spread>',
+    '</idPkg:Spread>',
+  ].join('\n');
+  // s1: 一个有 ResultText 的文本变量 + 一个无 ResultText 的文本变量（应触发告警且不残存 \u0018）
+  const story1 = [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<idPkg:Story xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">',
+    '  <Story Self="s1">',
+    '    <ParagraphStyleRange AppliedParagraphStyle="ParagraphStyle/Body">',
+    '      <CharacterStyleRange><Content>日期：</Content><TextVariableInstance Self="tv1" Name="Date" ResultText="2026年11月"/><Content> / </Content><TextVariableInstance Self="tv2" Name="EmptyVar"/></CharacterStyleRange>',
+    '    </ParagraphStyleRange>',
+    '  </Story>',
+    '</idPkg:Story>',
+  ].join('\n');
+  // s2: 首段 Bold Italic、次段 Regular，验证次段显式重置 font-weight:400 与 font-style:normal
+  const story2 = [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<idPkg:Story xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">',
+    '  <Story Self="s2">',
+    '    <ParagraphStyleRange AppliedParagraphStyle="ParagraphStyle/Body">',
+    '      <CharacterStyleRange FontStyle="Bold Italic"><Content>强调前缀</Content></CharacterStyleRange>',
+    '      <CharacterStyleRange FontStyle="Regular"><Content>普通正文</Content></CharacterStyleRange>',
+    '    </ParagraphStyleRange>',
+    '  </Story>',
+    '</idPkg:Story>',
+  ].join('\n');
+  const zip = buildZip([
+    { name: 'mimetype', data: 'application/vnd.adobe.indesign-idml-package', method: 0 },
+    { name: 'designmap.xml', data: designmapXml },
+    { name: 'Resources/Fonts.xml', data: '<?xml version="1.0"?><idPkg:Fonts xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging"><FontFamily Self="di1" Name="微软雅黑"><Font Self="di1f1" FontFamily="微软雅黑" FontStyleName="Regular"/></FontFamily></idPkg:Fonts>' },
+    { name: 'Resources/Graphic.xml', data: '<?xml version="1.0"?><idPkg:Graphic xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging"/>' },
+    { name: 'Resources/Styles.xml', data: '<?xml version="1.0"?><idPkg:Styles xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging"><RootParagraphStyleGroup Self="rps"><ParagraphStyle Self="ParagraphStyle/Body" Name="Body" PointSize="14"><Properties><AppliedFont type="string">微软雅黑</AppliedFont></Properties></ParagraphStyle></RootParagraphStyleGroup><RootCharacterStyleGroup Self="rcs"/><RootObjectStyleGroup Self="ros"/></idPkg:Styles>' },
+    { name: 'Resources/Preferences.xml', data: '<?xml version="1.0"?><idPkg:Preferences xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging"><TextFramePreference TextColumnCount="1"/></idPkg:Preferences>' },
+    { name: 'Spreads/Spread_us1.xml', data: spread1 },
+    { name: 'Stories/Story_s1.xml', data: story1 },
+    { name: 'Stories/Story_s2.xml', data: story2 },
+  ]);
+
+  withTempDir((tmp) => {
+    const outDir = path.join(tmp, 'var-reset');
+    const res = convertIdmlToPreviewHtml({ inputBuffer: zip, outDir, converterVersion: '0.2.17' });
+    assert.equal(res.status, 'partial');
+    assert.ok(
+      res.warnings.some((w) => w.code === 'IDML_TEXT_VARIABLE_UNSUPPORTED'),
+      `expected IDML_TEXT_VARIABLE_UNSUPPORTED in ${JSON.stringify(res.warnings)}`,
+    );
+    const page1 = fs.readFileSync(path.join(outDir, 'pages', '1.html'), 'utf8');
+    assert.match(page1, /2026年11月/);
+    assert.equal(page1.includes('\u0018'), false);
+    const regularSpan = page1.match(/<span[^>]*>普通正文<\/span>/);
+    assert.ok(regularSpan, `missing regular span in:\n${page1}`);
+    assert.match(regularSpan[0], /font-weight:400/);
+    assert.match(regularSpan[0], /font-style:normal/);
+  });
+});

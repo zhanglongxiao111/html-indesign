@@ -47,6 +47,7 @@ function convertIdmlToPreviewHtml(options = {}) {
   const inputSource = Buffer.isBuffer(input) ? input : path.resolve(String(input));
   const { snapshot, warnings, meta } = readIdmlSnapshot(inputSource, {
     sourceDocument: typeof inputSource === 'string' ? inputSource : (options.sourceDocument || ''),
+    resolveTextVariables: true,
   });
 
   if (!Array.isArray(snapshot.pages) || snapshot.pages.length === 0) {
@@ -103,6 +104,11 @@ function convertIdmlToPreviewHtml(options = {}) {
 // 5. 清空 observation 预览不需要的 labels 与 auditItems，并基于最终可见对象重算每页 usedFonts。
 function preparePreviewSnapshot(snapshot, meta = {}) {
   const layerRankByName = buildLayerRankMap(snapshot.layers || []);
+  const paraCssByName = new Map(
+    ((snapshot.styles && snapshot.styles.paragraphStyles) || [])
+      .filter((s) => s && s.name && s.css)
+      .map((s) => [String(s.name), String(s.css)]),
+  );
   const threadedSet = new Set(meta.threadedContinuationIds || []);
   const mastersBySelf = meta.masters || {};
   const pageMetaList = meta.pages || [];
@@ -159,7 +165,7 @@ function preparePreviewSnapshot(snapshot, meta = {}) {
           isPage: 0,
           masterDepth: depth,
           origZ: Number.isFinite(Number(item.zIndex)) ? Number(item.zIndex) : 0,
-          item: sanitizeItemForPreview(stripLabels({ ...item, id: prefixedId })),
+          item: sanitizeItemForPreview(stripLabels({ ...item, id: prefixedId }), paraCssByName),
         });
       }
     });
@@ -187,7 +193,7 @@ function preparePreviewSnapshot(snapshot, meta = {}) {
         isPage: 1,
         masterDepth: 0,
         origZ: unifiedZ,
-        item: sanitizeItemForPreview(stripLabels({ ...item })),
+        item: sanitizeItemForPreview(stripLabels({ ...item }), paraCssByName),
       });
     }
 
@@ -211,7 +217,7 @@ function preparePreviewSnapshot(snapshot, meta = {}) {
         isPage: 1,
         masterDepth: 0,
         origZ: unifiedZ,
-        item: sanitizeItemForPreview(stripLabels({ ...adjusted })),
+        item: sanitizeItemForPreview(stripLabels({ ...adjusted }), paraCssByName),
       });
     }
 
@@ -494,15 +500,37 @@ function sanitizeTextStyleFonts(textStyle) {
   return { ...textStyle, fontFamily: safe };
 }
 
-function sanitizeItemForPreview(item) {
+function sanitizeItemForPreview(item, paraCssByName = null) {
   if (!item || typeof item !== 'object') return item;
   const next = { ...item };
   if (next.firstLineFont) next.firstLineFont = sanitizeCssFontFamily(next.firstLineFont);
   if (next.textStyle) next.textStyle = sanitizeTextStyleFonts(next.textStyle);
   if (Array.isArray(next.textRuns) && next.textRuns.length) {
-    next.textRuns = next.textRuns.map((run) => (
-      run && run.textStyle ? { ...run, textStyle: sanitizeTextStyleFonts(run.textStyle) } : run
-    ));
+    const paraCss = (paraCssByName && next.paragraphStyleName && paraCssByName.get(String(next.paragraphStyleName))) || '';
+    const inheritedBold = Boolean(
+      (next.textStyle && next.textStyle.fontWeight && String(next.textStyle.fontWeight) !== '400')
+      || /font-weight\s*:\s*(?!400\b|normal\b)/i.test(paraCss),
+    );
+    const inheritedItalic = Boolean(
+      (next.textStyle && next.textStyle.fontStyle && String(next.textStyle.fontStyle) !== 'normal')
+      || /font-style\s*:\s*(?!normal\b)/i.test(paraCss),
+    );
+    next.textRuns = next.textRuns.map((run) => {
+      if (!run || !run.textStyle) return run;
+      let ts = sanitizeTextStyleFonts(run.textStyle);
+      let inlineCss = run.inlineStyle || '';
+      const hasResolvedFont = Boolean(ts.fontFamily || ts.fontStyleName || ts.appliedFont);
+      // 当父框或段落样式带粗体/斜体时，对普通字重/正体的子 run 显式重置为 400 / normal，防止错误继承首段强调样式。
+      if (inheritedBold && hasResolvedFont && ts.fontWeight == null) {
+        ts = { ...ts, fontWeight: '400' };
+        if (inlineCss && !/font-weight\s*:/i.test(inlineCss)) inlineCss = `${inlineCss}; font-weight:400`;
+      }
+      if (inheritedItalic && hasResolvedFont && ts.fontStyle == null) {
+        ts = { ...ts, fontStyle: 'normal' };
+        if (inlineCss && !/font-style\s*:/i.test(inlineCss)) inlineCss = `${inlineCss}; font-style:normal`;
+      }
+      return { ...run, textStyle: ts, ...(inlineCss !== (run.inlineStyle || '') ? { inlineStyle: inlineCss } : {}) };
+    });
   }
   if (next.table && Array.isArray(next.table.rows)) {
     next.table = {

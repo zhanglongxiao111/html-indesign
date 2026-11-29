@@ -65,7 +65,15 @@ function createTextReader(context) {
       if (typeof child === 'string') continue;
       if (child.name === 'Content') out += contentText(child, unsupported);
       else if (child.name === 'Br') out += '\r';
-      else if (child.name === 'TextVariableInstance') out += '\u0018';
+      else if (child.name === 'TextVariableInstance') {
+        if (context.resolveTextVariables) {
+          const resolved = child.attrs && child.attrs.ResultText != null ? String(child.attrs.ResultText) : '';
+          if (resolved) out += resolved.replace(FORCED_LINE_BREAK, '\n');
+          else unsupported.push('TextVariable');
+        } else {
+          out += '\u0018';
+        }
+      }
       else if (child.name === 'Table') {
         out += '\u0016';
         unsupported.push('Table');
