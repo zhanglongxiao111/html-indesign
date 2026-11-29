@@ -91,6 +91,12 @@ function createContext(pkg, options) {
     .map((src) => pkg.unwrap(pkg.part(src, { cache: false, skipTags: SPREAD_SKIP_TAGS }), 'MasterSpread'))
     .filter(Boolean);
   const masterBySelf = new Map(masterSpreads.map((master) => [master.attrs.Self, master]));
+  const fields = createFieldContext(pkg, options);
+  const preferencesRoot = pkg.part(pkg.packageSources('idPkg:Preferences')[0] || 'Resources/Preferences.xml');
+  const docPref = preferencesRoot ? firstChild(preferencesRoot, 'DocumentPreference') : null;
+  const facingPages = docPref && docPref.attrs.FacingPages != null
+    ? docPref.attrs.FacingPages === 'true'
+    : null;
   return {
     pkg,
     options,
@@ -98,7 +104,8 @@ function createContext(pkg, options) {
     layerBySelf,
     masterSpreads,
     masterBySelf,
-    fields: createFieldContext(pkg, options),
+    facingPages,
+    fields,
     assetLinks: [],
     featureWarnings: [],
     spreadMeta: [],
@@ -175,6 +182,7 @@ function readParentPages(context) {
       });
       masterPagesMeta.push({
         pageIndex: pageIndexInSpread,
+        side: resolvePageSide(page, pageIndexInSpread, spreadInfo, context, { master: true }),
         bounds: pageBounds(page),
         items: pageTopItems,
         auditItems: pageAuditItems,
@@ -227,6 +235,7 @@ function serializePage(page, index, spreadInfo, context, metaInfo = {}) {
     spreadIndex: metaInfo.spreadIndex || 0,
     spreadId: spreadInfo.id,
     pageIndexInSpread: metaInfo.pageIndexInSpread || 0,
+    pageSide: resolvePageSide(page, metaInfo.pageIndexInSpread || 0, spreadInfo, context, { master: false }),
     width: bounds.width,
     height: bounds.height,
     appliedMasterSelf,
@@ -255,6 +264,44 @@ function parseOverrideIds(raw) {
     if (tokens[i] && tokens[i] !== 'n') out.push(selfToId(tokens[i]));
   }
   return out;
+}
+
+// 判定页面在对页跨页中的左右侧（left / right / single），供母版页精确配对：
+// 1. 显式 Page/@Side（LeftHand / RightHand / SingleSided）优先；
+// 2. 双页母版直接按 BindingLocation 或跨页原点左侧/右侧判定；
+// 3. 普通页面在对页模式（FacingPages="true"）、多页跨页或偏离跨页原点居中时，
+//    按 Spread/@BindingLocation（脊线前为 left、脊线后含首右页为 right）或 spreadRect 中心判定。
+function resolvePageSide(page, pageIndexInSpread, spreadInfo, context, { master }) {
+  const explicit = String(page.element.attrs.Side || '').toLowerCase();
+  if (explicit === 'lefthand' || explicit === 'left') return 'left';
+  if (explicit === 'righthand' || explicit === 'right') return 'right';
+  if (explicit === 'singlesided' || explicit === 'single') return 'single';
+
+  const pageCount = spreadInfo.pages.length;
+  const rawBl = spreadInfo.element && spreadInfo.element.attrs.BindingLocation;
+  const bindingLocation = rawBl != null && rawBl !== '' && Number.isFinite(Number(rawBl)) ? Number(rawBl) : null;
+
+  if (master) {
+    if (pageCount <= 1) return 'single';
+    if (bindingLocation != null) return pageIndexInSpread < bindingLocation ? 'left' : 'right';
+    return pageIndexInSpread === 0 ? 'left' : 'right';
+  }
+
+  if (context.facingPages === false && pageCount <= 1) return 'single';
+
+  const rect = page.spreadRect || { x: 0, width: 0 };
+  const centerX = rect.x + rect.width / 2;
+  const centeredAtOrigin = rect.width > 0 && Math.abs(centerX) <= rect.width * 0.05;
+
+  if (context.facingPages === true || pageCount > 1) {
+    if (bindingLocation != null) return pageIndexInSpread < bindingLocation ? 'left' : 'right';
+    if (!centeredAtOrigin) return centerX < 0 ? 'left' : 'right';
+    return pageCount > 1 ? (pageIndexInSpread === 0 ? 'left' : 'right') : 'single';
+  }
+
+  // DocumentPreference 缺省时，单页若明确偏置在原点一侧（如 x >= 0 的右页或 x < 0 的左页）按几何位置归侧。
+  if (!centeredAtOrigin) return centerX < 0 ? 'left' : 'right';
+  return 'single';
 }
 
 function masterName(self, context) {

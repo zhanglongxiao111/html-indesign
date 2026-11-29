@@ -9,6 +9,7 @@ const { spawnSync } = require('node:child_process');
 
 const { convertIdmlToPreviewHtml } = require('../../src/reverse-pipeline/idml-preview');
 const { assertSafePreviewOutput } = require('../../src/writers/html/idml-preview-writer');
+const { fontWeightFor } = require('../../src/adapters/idml/reader/text');
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
 const CLI_SCRIPT = path.join(REPO_ROOT, 'scripts', 'cli.js');
@@ -470,5 +471,147 @@ test('idml-to-html CLI loads zero node_modules at runtime (Docker zero-browser g
     const report = JSON.parse(proc.stderr);
     assert.equal(report.code, 0);
     assert.deepEqual(report.thirdParty, []);
+  });
+});
+
+test('fontWeightFor matches Semibold/SemiBold/Demi variants before general Bold', () => {
+  assert.equal(fontWeightFor('Semibold'), '600');
+  assert.equal(fontWeightFor('SemiBold Italic'), '600');
+  assert.equal(fontWeightFor('Semi Bold'), '600');
+  assert.equal(fontWeightFor('DemiBold'), '600');
+  assert.equal(fontWeightFor('Bold'), '700');
+  assert.equal(fontWeightFor('Bold Italic'), '700');
+  assert.equal(fontWeightFor('Black'), '900');
+});
+
+test('facing-page opening single right-hand page selects right master page and group compositing propagates with warning', () => {
+  const designmapXml = [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<Document xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging" Self="d" Name="facing.indd">',
+    '  <Layer Self="ul1" Name="图层 1" Visible="true" Printable="true"/>',
+    '  <idPkg:Fonts src="Resources/Fonts.xml"/>',
+    '  <idPkg:Graphic src="Resources/Graphic.xml"/>',
+    '  <idPkg:Styles src="Resources/Styles.xml"/>',
+    '  <idPkg:Preferences src="Resources/Preferences.xml"/>',
+    '  <idPkg:MasterSpread src="MasterSpreads/MasterSpread_ub6.xml"/>',
+    '  <idPkg:Spread src="Spreads/Spread_us1.xml"/>',
+    '  <idPkg:Story src="Stories/Story_ml.xml"/>',
+    '  <idPkg:Story src="Stories/Story_mr.xml"/>',
+    '  <idPkg:Story src="Stories/Story_g1.xml"/>',
+    '</Document>',
+  ].join('\n');
+
+  const preferencesXml = [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<idPkg:Preferences xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">',
+    '  <DocumentPreference FacingPages="true"/>',
+    '  <TextFramePreference TextColumnCount="1"/>',
+    '</idPkg:Preferences>',
+  ].join('\n');
+
+  const fontsXml = [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<idPkg:Fonts xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">',
+    '  <FontFamily Self="di1" Name="微软雅黑"><Font Self="di1f1" FontFamily="微软雅黑" FontStyleName="Regular"/></FontFamily>',
+    '</idPkg:Fonts>',
+  ].join('\n');
+
+  const graphicXml = [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<idPkg:Graphic xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">',
+    '  <Color Self="Color/Black" Model="Process" Space="RGB" ColorValue="0 0 0"/>',
+    '  <Color Self="Color/Brand" Model="Process" Space="RGB" ColorValue="20 50 74"/>',
+    '</idPkg:Graphic>',
+  ].join('\n');
+
+  const stylesXml = [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<idPkg:Styles xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">',
+    '  <RootParagraphStyleGroup Self="rps">',
+    '    <ParagraphStyle Self="ParagraphStyle/Body" Name="Body" PointSize="14" FillColor="Color/Black">',
+    '      <Properties><AppliedFont type="string">微软雅黑</AppliedFont></Properties>',
+    '    </ParagraphStyle>',
+    '  </RootParagraphStyleGroup>',
+    '  <RootCharacterStyleGroup Self="rcs"/>',
+    '  <RootObjectStyleGroup Self="ros"/>',
+    '</idPkg:Styles>',
+  ].join('\n');
+
+  // 两页对开母版：左页 [-600..0] 写「左页母版」，右页 [0..600] 写「右页母版」
+  const masterSpreadXml = [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<idPkg:MasterSpread xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">',
+    '  <MasterSpread Self="ub6" Name="A-对开母版" BindingLocation="1" ItemTransform="1 0 0 1 0 0">',
+    '    <Page Self="ub7" Name="A" GeometricBounds="0 0 800 600" ItemTransform="1 0 0 1 -600 0"/>',
+    '    <Page Self="ub8" Name="A" GeometricBounds="0 0 800 600" ItemTransform="1 0 0 1 0 0"/>',
+    '    <TextFrame Self="u100" ParentStory="ml" ItemLayer="ul1" ItemTransform="1 0 0 1 -600 0">',
+    `      ${rectPath(20, 20, 200, 50)}`,
+    '    </TextFrame>',
+    '    <TextFrame Self="u101" ParentStory="mr" ItemLayer="ul1" ItemTransform="1 0 0 1 0 0">',
+    `      ${rectPath(20, 20, 200, 50)}`,
+    '    </TextFrame>',
+    '  </MasterSpread>',
+    '</idPkg:MasterSpread>',
+  ].join('\n');
+
+  // 开篇第 1 跨页仅有 1 个右页（BindingLocation="0", 位于 x=[0..600]），含一个 opacity=20 + Multiply 的双子项编组
+  const spread1Xml = [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<idPkg:Spread xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">',
+    '  <Spread Self="us1" BindingLocation="0" ItemTransform="1 0 0 1 0 0">',
+    '    <Page Self="up1" Name="1" AppliedMaster="ub6" GeometricBounds="0 0 800 600" ItemTransform="1 0 0 1 0 0"/>',
+    '    <Group Self="u200" ItemLayer="ul1" ItemTransform="1 0 0 1 0 0">',
+    '      <TransparencySetting><BlendingSetting Opacity="20" BlendMode="Multiply"/></TransparencySetting>',
+    '      <Rectangle Self="u201" FillColor="Color/Brand" ItemLayer="ul1" ItemTransform="1 0 0 1 0 0">',
+    `        ${rectPath(40, 100, 240, 220)}`,
+    '      </Rectangle>',
+    '      <TextFrame Self="u202" ParentStory="g1" ItemLayer="ul1" ItemTransform="1 0 0 1 0 0">',
+    `        ${rectPath(40, 240, 240, 290)}`,
+    '      </TextFrame>',
+    '    </Group>',
+    '  </Spread>',
+    '</idPkg:Spread>',
+  ].join('\n');
+
+  const mkStory = (self, txt) => [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<idPkg:Story xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">',
+    `  <Story Self="${self}"><ParagraphStyleRange AppliedParagraphStyle="ParagraphStyle/Body"><CharacterStyleRange><Content>${txt}</Content></CharacterStyleRange></ParagraphStyleRange></Story>`,
+    '</idPkg:Story>',
+  ].join('\n');
+
+  const zip = buildZip([
+    { name: 'mimetype', data: 'application/vnd.adobe.indesign-idml-package', method: 0 },
+    { name: 'designmap.xml', data: designmapXml },
+    { name: 'Resources/Fonts.xml', data: fontsXml },
+    { name: 'Resources/Graphic.xml', data: graphicXml },
+    { name: 'Resources/Styles.xml', data: stylesXml },
+    { name: 'Resources/Preferences.xml', data: preferencesXml },
+    { name: 'MasterSpreads/MasterSpread_ub6.xml', data: masterSpreadXml },
+    { name: 'Spreads/Spread_us1.xml', data: spread1Xml },
+    { name: 'Stories/Story_ml.xml', data: mkStory('ml', '左页母版页眉') },
+    { name: 'Stories/Story_mr.xml', data: mkStory('mr', '右页母版页眉') },
+    { name: 'Stories/Story_g1.xml', data: mkStory('g1', '编组内文字') },
+  ]);
+
+  withTempDir((tmp) => {
+    const outDir = path.join(tmp, 'facing-out');
+    const res = convertIdmlToPreviewHtml({ inputBuffer: zip, outDir, converterVersion: '0.2.17' });
+    assert.equal(res.status, 'partial');
+    assert.equal(res.exitCode, 2);
+    assert.ok(
+      res.warnings.some((w) => w.code === 'IDML_GROUP_COMPOSITING_APPROXIMATED'),
+      `expected IDML_GROUP_COMPOSITING_APPROXIMATED in ${JSON.stringify(res.warnings)}`,
+    );
+
+    const page1 = fs.readFileSync(path.join(outDir, 'pages', '1.html'), 'utf8');
+    // 首页单右页必须命中右页母版，不能出现左页母版
+    assert.match(page1, /右页母版页眉/);
+    assert.doesNotMatch(page1, /左页母版页眉/);
+    // 编组下推后的两个子项（矢量矩形 + 文本框）必须都带 opacity:0.2 与 mix-blend-mode:multiply
+    const opacityMatches = page1.match(/opacity:0\.2\b/g) || [];
+    const blendMatches = page1.match(/mix-blend-mode:multiply\b/g) || [];
+    assert.equal(opacityMatches.length, 2, `expected 2 children with opacity:0.2, got ${opacityMatches.length}\n${page1}`);
+    assert.equal(blendMatches.length, 2, `expected 2 children with mix-blend-mode:multiply, got ${blendMatches.length}\n${page1}`);
   });
 });

@@ -461,6 +461,10 @@ function vectorInlineStyle(item) {
   styles.push('overflow:visible');
   const blend = blendModeCss(item.visualStyle && item.visualStyle.blendMode);
   if (blend) styles.push(blend);
+  const opacity = Number(item.visualStyle && item.visualStyle.opacity);
+  if (Number.isFinite(opacity) && opacity >= 0 && opacity < 100) {
+    styles.push(`opacity:${formatNumber(opacity / 100)}`);
+  }
   const z = zIndexCss(item.zIndex);
   if (z) styles.push(z);
   return styles.join(';');

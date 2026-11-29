@@ -410,8 +410,8 @@ function pushTextStrokeCss(css, stroke, unit) {
 function fontWeightFor(styleName) {
   const s = String(styleName || '').toLowerCase();
   if (s.includes('black')) return '900';
+  if (s.includes('semibold') || s.includes('semi bold') || s.includes('demi')) return '600';
   if (s.includes('bold') || s.includes('heavy')) return '700';
-  if (s.includes('semibold') || s.includes('demi')) return '600';
   if (s.includes('medium')) return '500';
   if (s.includes('light')) return '300';
   if (s.includes('thin')) return '100';

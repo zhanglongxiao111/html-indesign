@@ -220,6 +220,7 @@ CLI 在所有运行路径（成功、部分成功、失败）均向 `stdout` 输
 | `IDML_FONT_UNMAPPED` | 字体未收录于 `FONT_POLICY` 映射表 | 保留原字体名并追加安全兜底字体栈 |
 | `IDML_FONT_MISSING` | 文本引用了 `Fonts.xml` 未声明的字体 | 追加安全兜底字体栈 |
 | `IDML_EFFECT_UNSUPPORTED` | 投影、内外发光、斜面浮雕、基本/定向羽化等不支持特效 | 近似渲染主图形，省略该特效 |
+| `IDML_GROUP_COMPOSITING_APPROXIMATED` | 多子项编组设置了组级透明度或混合模式 | 将组级 `opacity`/`blendMode` 递归下推到各子项近似呈现，并显式记录警告 |
 | `IDML_TEXT_WRAP_UNSUPPORTED` | 文本绕排（`TextWrapPreference`） | 固定定位输出，不重排绕排文字 |
 | `IDML_TEXT_ON_PATH_UNSUPPORTED` | 路径文字（`TextPath`） | 保留路径外框并记警告 |
 | `IDML_THREADED_TEXT_APPROXIMATED` | 串接文本框（无排版引擎无法精确重折行分框） | 首页/首框保留故事文本，续框保留框体样式并清空重复文本 |

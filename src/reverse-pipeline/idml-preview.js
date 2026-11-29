@@ -58,6 +58,7 @@ function convertIdmlToPreviewHtml(options = {}) {
     preparedSnapshot,
     masterSourceByItemId,
     usedFonts,
+    previewWarnings,
   } = preparePreviewSnapshot(snapshot, meta);
 
   const model = reverseSnapshotToSemanticModel(preparedSnapshot, { mode: 'observation' });
@@ -73,7 +74,7 @@ function convertIdmlToPreviewHtml(options = {}) {
     masterSourceByItemId,
     declaredFonts: meta.declaredFonts,
     usedFonts,
-    warnings,
+    warnings: [...warnings, ...previewWarnings],
   });
 
   const status = written.status;
@@ -104,6 +105,7 @@ function preparePreviewSnapshot(snapshot, meta = {}) {
   const pageMetaList = meta.pages || [];
   const masterSourceByItemId = {};
   const usedFontsMap = new Map();
+  const previewWarnings = [];
 
   const preparedPages = (snapshot.pages || []).map((page, index) => {
     const pageMeta = pageMetaList[index] || {};
@@ -116,14 +118,13 @@ function preparePreviewSnapshot(snapshot, meta = {}) {
     chain.forEach((master, depth) => {
       const masterPages = Array.isArray(master.pages) ? master.pages : [];
       if (!masterPages.length) return;
-      const pageIndexInSpread = Number(pageMeta.pageIndexInSpread || 0);
-      const masterPage = masterPages[pageIndexInSpread % masterPages.length] || masterPages[0];
+      const masterPage = selectMasterPage(masterPages, pageMeta);
       if (!masterPage) return;
 
       const flatMasterItems = flattenItemsForPreview(
         masterPage.items || [],
         masterPage.auditItems || [],
-        { overrideSet, threadedSet },
+        { overrideSet, threadedSet, pageNo, warnings: previewWarnings },
       );
       const pageW = Number(page.bounds && page.bounds.width) || 0;
       const pageH = Number(page.bounds && page.bounds.height) || 0;
@@ -153,7 +154,7 @@ function preparePreviewSnapshot(snapshot, meta = {}) {
     const flatPageItems = flattenItemsForPreview(
       page.items || [],
       page.auditItems || [],
-      { overrideSet: null, threadedSet },
+      { overrideSet: null, threadedSet, pageNo, warnings: previewWarnings },
     );
     for (const item of flatPageItems) {
       rankedEntries.push({
@@ -230,7 +231,21 @@ function preparePreviewSnapshot(snapshot, meta = {}) {
       styles: [...entry.styles].sort(),
       pageNos: [...entry.pageNos].sort((a, b) => a - b),
     })),
+    previewWarnings,
   };
+}
+
+function selectMasterPage(masterPages, pageMeta) {
+  if (masterPages.length === 1) return masterPages[0];
+  const side = pageMeta && pageMeta.pageSide;
+  if (side === 'left') {
+    return masterPages.find((p) => p && p.side === 'left') || masterPages[0];
+  }
+  if (side === 'right') {
+    return masterPages.find((p) => p && p.side === 'right') || masterPages[masterPages.length - 1];
+  }
+  const pageIndexInSpread = Number((pageMeta && pageMeta.pageIndexInSpread) || 0);
+  return masterPages[pageIndexInSpread % masterPages.length] || masterPages[0];
 }
 
 function resolveMasterChain(masterSelf, mastersBySelf) {
@@ -247,7 +262,7 @@ function resolveMasterChain(masterSelf, mastersBySelf) {
   return chain;
 }
 
-function flattenItemsForPreview(topItems, auditItems, { overrideSet, threadedSet }) {
+function flattenItemsForPreview(topItems, auditItems, { overrideSet, threadedSet, pageNo = null, warnings = null }) {
   const auditById = new Map();
   const groupChildrenByParentId = new Map();
   for (const item of auditItems || []) {
@@ -263,23 +278,54 @@ function flattenItemsForPreview(topItems, auditItems, { overrideSet, threadedSet
   const out = [];
   const visitedGroups = new Set();
 
-  function emit(rawItem) {
-    if (!rawItem) return;
+  function emit(rawItem, compositing) {
+    if (!rawItem) return 0;
     const id = String(rawItem.id || '');
-    if (overrideSet && id && overrideSet.has(id)) return;
-    if (RAW_GRAPHIC_TYPES.has(rawItem.type)) return;
+    if (overrideSet && id && overrideSet.has(id)) return 0;
+    if (RAW_GRAPHIC_TYPES.has(rawItem.type)) return 0;
 
     const auditVersion = (id && auditById.get(id)) || rawItem;
     const children = id ? groupChildrenByParentId.get(id) : null;
     if (children && children.length) {
-      if (visitedGroups.has(id)) return;
+      if (visitedGroups.has(id)) return 0;
       visitedGroups.add(id);
+      const groupStyle = auditVersion.visualStyle || {};
+      const rawOpacity = Number(groupStyle.opacity);
+      const hasGroupOpacity = groupStyle.opacity != null && Number.isFinite(rawOpacity) && rawOpacity >= 0 && rawOpacity < 100;
+      const groupBlend = normalizeNonNormalBlendMode(groupStyle.blendMode);
+      const nextCompositing = {
+        opacity: hasGroupOpacity ? (compositing.opacity * rawOpacity) / 100 : compositing.opacity,
+        blendMode: groupBlend || compositing.blendMode,
+      };
+      const startLen = out.length;
       for (const child of children) {
-        emit(child);
+        emit(child, nextCompositing);
       }
-      return;
+      const emittedCount = out.length - startLen;
+      if ((hasGroupOpacity || groupBlend) && warnings) {
+        // 多子项编组的离屏合成（opacity/blendMode）下推到各子项属于近似，必须显式告警不静默。
+        const childHasOwnBlend = groupBlend && out.slice(startLen).some((leaf) => {
+          const own = normalizeNonNormalBlendMode(leaf.visualStyle && leaf.visualStyle.blendMode);
+          return own && own !== groupBlend;
+        });
+        if (emittedCount > 1 || childHasOwnBlend) {
+          warnings.push({
+            code: 'IDML_GROUP_COMPOSITING_APPROXIMATED',
+            message: `Group ${id} compositing (${[hasGroupOpacity ? `opacity=${rawOpacity}%` : null, groupBlend ? `blendMode=${groupBlend}` : null].filter(Boolean).join(', ')}) was approximated onto ${emittedCount} flattened children.`,
+            source: 'idml-preview',
+            details: {
+              ...(pageNo != null ? { pageNo } : {}),
+              itemId: id,
+              opacity: hasGroupOpacity ? rawOpacity : 100,
+              blendMode: groupBlend || null,
+              childCount: emittedCount,
+            },
+          });
+        }
+      }
+      return emittedCount;
     }
-    if (auditVersion.type === 'Group') return;
+    if (auditVersion.type === 'Group') return 0;
 
     let item = auditVersion;
     if (threadedSet && id && threadedSet.has(id)) {
@@ -291,13 +337,38 @@ function flattenItemsForPreview(topItems, auditItems, { overrideSet, threadedSet
         table: null,
       };
     }
+    item = applyInheritedCompositing(item, compositing);
     out.push(item);
+    return 1;
   }
 
+  const rootCompositing = { opacity: 100, blendMode: null };
   for (const top of topItems || []) {
-    emit(top);
+    emit(top, rootCompositing);
   }
   return out;
+}
+
+function normalizeNonNormalBlendMode(value) {
+  if (!value) return null;
+  const text = String(value).trim();
+  if (!text || text.toUpperCase() === 'NORMAL') return null;
+  return text;
+}
+
+function applyInheritedCompositing(item, compositing) {
+  const hasOpacity = compositing && Number.isFinite(compositing.opacity) && compositing.opacity < 100;
+  const hasBlend = Boolean(compositing && compositing.blendMode);
+  if (!hasOpacity && !hasBlend) return item;
+  const prev = item.visualStyle && typeof item.visualStyle === 'object' ? { ...item.visualStyle } : {};
+  if (hasOpacity) {
+    const childOpacity = prev.opacity != null && Number.isFinite(Number(prev.opacity)) ? Number(prev.opacity) : 100;
+    prev.opacity = Math.round(((childOpacity * compositing.opacity) / 100) * 10000) / 10000;
+  }
+  if (hasBlend && !normalizeNonNormalBlendMode(prev.blendMode)) {
+    prev.blendMode = compositing.blendMode;
+  }
+  return { ...item, visualStyle: prev };
 }
 
 function buildLayerRankMap(layers) {
