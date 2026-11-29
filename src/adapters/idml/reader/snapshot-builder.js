@@ -14,6 +14,8 @@ const {
   boundsOfPoints,
   rectCorners,
 } = require('./geometry');
+const { createFieldContext, itemFields, styleRecords } = require('./item-fields');
+const { linkInfo, placedAssetFor, GRAPHIC_TAGS: ASSET_GRAPHIC_TAGS } = require('./assets');
 
 const PAGE_ITEM_TAGS = new Set(['Rectangle', 'Oval', 'Polygon', 'GraphicLine', 'TextFrame', 'Group', 'Button', 'MultiStateObject']);
 const GRAPHIC_TAGS = new Set(['Image', 'PDF', 'EPS', 'SVG', 'ImportedPage', 'WMF', 'PICT']);
@@ -39,7 +41,7 @@ function buildSnapshot(pkg, options = {}) {
     },
     parentPages: readParentPages(context),
     pages: readPages(context),
-    styles: context.extensions.styles ? context.extensions.styles(context) : emptyStyles(),
+    styles: styleRecords(context.fields, readLabels),
     layers: context.layers.map((layer) => ({
       name: layer.name,
       index: layer.index,
@@ -48,8 +50,9 @@ function buildSnapshot(pkg, options = {}) {
       locked: layer.locked,
       labels: layer.labels,
     })),
-    assets: context.extensions.assets ? context.extensions.assets(context) : [],
+    assets: context.assetLinks.map((link) => ({ name: link.name, path: link.path, status: link.status })),
   };
+  for (const note of context.fields.notes) warnings.push({ ...note, source: 'idml-reader' });
   return { snapshot, warnings };
 }
 
@@ -78,7 +81,8 @@ function createContext(pkg, warnings, options) {
     layerBySelf,
     masterSpreads,
     masterBySelf,
-    extensions: options.extensions || {},
+    fields: createFieldContext(pkg, options),
+    assetLinks: [],
   };
 }
 
@@ -192,11 +196,12 @@ function readSpread(spread, context, { master }) {
   };
 
   const topElements = childElements(spread).filter((element) => PAGE_ITEM_TAGS.has(element.name));
-  // IDML 跨页子元素按「底 → 顶」排列。InDesign allPageItems 实测顺序：图层从底到顶，
-  // 同一图层内从上到下（即 XML 倒序），子对象紧跟父对象。
+  // IDML 跨页子元素按「底 → 顶」排列。实测 InDesign 顺序：
+  // - page.allPageItems：图层从底到顶，同一图层内从上到下（XML 倒序），子对象紧跟父对象；
+  // - masterSpread.allPageItems：整体从上到下（XML 倒序），不按图层分组。
   const ordered = topElements
     .map((element, xmlIndex) => ({ element, xmlIndex, layer: context.layerBySelf.get(element.attrs.ItemLayer) }))
-    .sort((a, b) => (layerIndex(b.layer) - layerIndex(a.layer)) || (b.xmlIndex - a.xmlIndex));
+    .sort((a, b) => (master ? 0 : (layerIndex(b.layer) - layerIndex(a.layer))) || (b.xmlIndex - a.xmlIndex));
   for (const { element } of ordered) {
     const entry = buildEntry(element, IDENTITY, null, spreadInfo, context, null);
     const page = assignPage(entry.spreadBounds, pages);
@@ -230,6 +235,10 @@ function buildEntry(element, parentMatrix, parentEntry, spreadInfo, context, inh
     reversible: false,
   };
   entry.reversible = isReversible(entry);
+  if (ASSET_GRAPHIC_TAGS.has(element.name)) {
+    const link = linkInfo(element);
+    if (link) context.assetLinks.push(link);
+  }
   const childTags = childElements(element).filter((child) => PAGE_ITEM_TAGS.has(child.name) || GRAPHIC_TAGS.has(child.name));
   for (const child of childTags.slice().reverse()) {
     entry.children.push(buildEntry(child, matrix, entry, spreadInfo, context, layer));
@@ -302,10 +311,17 @@ function parsePointAttr(value) {
 
 // —— 对象序列化 ——
 
-function serializeItem(entry, context, { page, zIndex }) {
+function entryPageBounds(entry, page) {
   const pagePoints = entry.spreadPoints.map((point) => transformPoint(page.spreadToPage, point.x, point.y));
-  const bounds = boundsOfPoints(pagePoints) || { x: 0, y: 0, width: 0, height: 0 };
-  const extension = context.extensions.item ? context.extensions.item(entry, context, { page, bounds }) : {};
+  return boundsOfPoints(pagePoints) || { x: 0, y: 0, width: 0, height: 0 };
+}
+
+function serializeItem(entry, context, { page, zIndex }) {
+  const bounds = entryPageBounds(entry, page);
+  const extension = itemFields(entry, context.fields, { page, bounds });
+  const placedAsset = ASSET_GRAPHIC_TAGS.has(entry.tag)
+    ? null
+    : placedAssetFor(entry, bounds, (graphic) => entryPageBounds(graphic, page));
   return {
     id: entry.id,
     type: itemType(entry),
@@ -328,7 +344,7 @@ function serializeItem(entry, context, { page, zIndex }) {
     vectorGeometry: null,
     vectorPathIndex: null,
     zIndex,
-    placedAsset: null,
+    placedAsset,
     text: '',
     label: readScriptLabel(entry.element),
     labels: readLabels(entry.element),
@@ -410,10 +426,6 @@ function selfToId(self) {
   if (!self) return '';
   const match = /^u([0-9a-f]+)$/i.exec(String(self));
   return match ? String(parseInt(match[1], 16)) : String(self);
-}
-
-function emptyStyles() {
-  return { paragraphStyles: [], characterStyles: [], objectStyles: [], tableStyles: [], cellStyles: [], compositeFonts: [] };
 }
 
 module.exports = {

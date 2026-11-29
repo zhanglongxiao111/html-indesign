@@ -64,3 +64,25 @@ test('styles pair by name', () => {
   const report = diffSnapshots(snapshot(), actual);
   assert.equal(report.byField['styles.paragraphStyles[].css'].matched, 0);
 });
+
+test('numbers inside strings compare with tolerance', () => {
+  const expected = snapshot();
+  expected.styles.paragraphStyles[0].css = 'border:0.28346456692913pt solid #000000';
+  const actual = snapshot();
+  actual.styles.paragraphStyles[0].css = 'border:0.2834645669291339pt solid #000000';
+  assert.equal(diffSnapshots(expected, actual).ok, true);
+});
+
+test('fonts missing on the golden machine are tolerated and counted', () => {
+  const expected = snapshot();
+  Object.assign(expected.pages[0].items[0].textStyle, { fontFamily: null, css: 'font-size:24px; color:#ffffff' });
+  const actual = snapshot();
+  Object.assign(actual.pages[0].items[0].textStyle, {
+    fontFamily: 'Source Han Serif SC',
+    css: 'font-family:"Source Han Serif SC", Arial, sans-serif; font-weight:700; font-size:24px; color:#ffffff',
+  });
+  const report = diffSnapshots(expected, actual);
+  assert.equal(report.ok, true);
+  assert.equal(report.summary.toleratedMissingFonts, 2);
+  assert.equal(diffSnapshots(expected, actual, { missingFontTolerance: false }).ok, false);
+});

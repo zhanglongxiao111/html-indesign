@@ -21,11 +21,15 @@ const IGNORED_PATTERNS = [
 ];
 
 const HEX_COLOR = /^#[0-9a-f]{6}$/i;
+const NUMBER_TOKEN = /-?\d+(?:\.\d+)?(?:e[-+]?\d+)?/gi;
+const FONT_FIELD = /textStyle\.(appliedFont|fontFamily|fontStyleName|fontWeight|fontStyle)$/;
+const CSS_FIELD = /(\.css|inlineStyle)$/;
+const FONT_DECLARATION = /font-(?:family|weight|style):(?:"[^"]*"|'[^']*'|[^;])*?(?:;\s*|$)/g;
 
 function diffSnapshots(expected, actual, options = {}) {
   const opts = { ...DEFAULT_OPTIONS, ...options };
   const ignored = new Set([...(IGNORED_PATTERNS), ...(opts.ignore || [])]);
-  const state = { opts, ignored, byPattern: new Map(), missing: [], extra: [] };
+  const state = { opts, ignored, byPattern: new Map(), missing: [], extra: [], tolerated: 0 };
 
   compareValue(expected, actual, '', '', state);
 
@@ -50,6 +54,7 @@ function diffSnapshots(expected, actual, options = {}) {
       rate: ratio(matched, compared),
       missing: state.missing.length,
       extra: state.extra.length,
+      toleratedMissingFonts: state.tolerated,
     },
     missing: state.missing.slice(0, 200),
     extra: state.extra.slice(0, 200),
@@ -67,7 +72,7 @@ function compareValue(expected, actual, path, pattern, state) {
     compareObject(expected, actual, path, pattern, state, isPlainObject(expected), isPlainObject(actual));
     return;
   }
-  record(state, pattern, path, expected, actual, leafEqual(expected, actual, state.opts));
+  record(state, pattern, path, expected, actual, leafEqual(expected, actual, state.opts, pattern, state));
 }
 
 function compareObject(expected, actual, path, pattern, state, hasExpected, hasActual) {
@@ -119,17 +124,45 @@ function arrayKeyFunction(expected, actual) {
   return null;
 }
 
-function leafEqual(expected, actual, opts) {
+function leafEqual(expected, actual, opts, pattern = '', state = null) {
   if (expected === actual) return true;
   if (expected == null && actual == null) return true;
   if (typeof expected === 'number' && typeof actual === 'number') {
-    return Math.abs(expected - actual) <= opts.numberTolerance;
+    return numbersClose(expected, actual, opts);
   }
-  if (typeof expected === 'string' && typeof actual === 'string'
-    && HEX_COLOR.test(expected) && HEX_COLOR.test(actual)) {
-    return colorDistance(expected, actual) <= opts.colorChannelTolerance;
+  // 标准答案机器没装该字体时，InDesign 读回字体为 null（font.isValid=false）；IDML 仍有字体名，按容差计。
+  if (opts.missingFontTolerance !== false && expected == null && actual != null && FONT_FIELD.test(pattern)) {
+    if (state) state.tolerated += 1;
+    return true;
+  }
+  if (typeof expected === 'string' && typeof actual === 'string') {
+    if (HEX_COLOR.test(expected) && HEX_COLOR.test(actual)) {
+      return colorDistance(expected, actual) <= opts.colorChannelTolerance;
+    }
+    let candidate = actual;
+    if (opts.missingFontTolerance !== false && CSS_FIELD.test(pattern)
+      && !expected.includes('font-family:') && candidate.includes('font-family:')) {
+      candidate = candidate.replace(FONT_DECLARATION, '').replace(/;\s*$/, '');
+      if (state && stringsClose(expected, candidate, opts)) state.tolerated += 1;
+    }
+    return stringsClose(expected, candidate, opts);
   }
   return false;
+}
+
+function numbersClose(expected, actual, opts) {
+  const diff = Math.abs(expected - actual);
+  return diff <= opts.numberTolerance || diff <= Math.abs(expected) * 1e-9;
+}
+
+// 字符串里的数字（CSS 值等）按数值容差比：ExtendScript 与 Node 的浮点数文本精度不同。
+function stringsClose(expected, actual, opts) {
+  if (expected === actual) return true;
+  const expectedNumbers = expected.match(NUMBER_TOKEN) || [];
+  const actualNumbers = actual.match(NUMBER_TOKEN) || [];
+  if (expectedNumbers.length !== actualNumbers.length) return false;
+  if (expected.split(NUMBER_TOKEN).join('\u0000') !== actual.split(NUMBER_TOKEN).join('\u0000')) return false;
+  return expectedNumbers.every((value, index) => numbersClose(Number(value), Number(actualNumbers[index]), opts));
 }
 
 function colorDistance(left, right) {

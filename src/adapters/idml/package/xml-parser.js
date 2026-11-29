@@ -28,7 +28,20 @@ function parseXml(source) {
       appendRawText(stack[stack.length - 1], text.slice(lt + 9, end));
       index = end + 3;
     } else if (text.startsWith('<?', lt)) {
-      index = requireIndex(text, '?>', lt, 'processing instruction') + 2;
+      const end = requireIndex(text, '?>', lt, 'processing instruction');
+      // 文本里的处理指令（如 <?ACE 18?> 自动页码）保留为 #pi 节点，序言里的 <?xml ...?> 不保留。
+      if (stack.length > 1) {
+        const body = text.slice(lt + 2, end).trim();
+        const space = body.search(/\s/);
+        stack[stack.length - 1].children.push({
+          name: '#pi',
+          target: space < 0 ? body : body.slice(0, space),
+          data: space < 0 ? '' : body.slice(space + 1).trim(),
+          attrs: {},
+          children: [],
+        });
+      }
+      index = end + 2;
     } else if (text.startsWith('<!', lt)) {
       index = requireIndex(text, '>', lt, 'declaration') + 1;
     } else if (text[lt + 1] === '/') {
