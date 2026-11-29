@@ -1018,3 +1018,108 @@ test('TextVariableInstance uses ResultText or emits warning, and Regular run aft
     assert.match(regularSpan[0], /font-style:normal/);
   });
 });
+
+test('column-flex vertical alignment wraps inline runs in .id-text-flow, bullet list with runs renders .list-item, and mixed paragraph layouts emit warning', () => {
+  const designmapXml = [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<Document xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging" Self="d" Name="flow-list-multi.indd">',
+    '  <Layer Self="ul1" Name="图层 1" Visible="true" Printable="true"/>',
+    '  <idPkg:Fonts src="Resources/Fonts.xml"/>',
+    '  <idPkg:Graphic src="Resources/Graphic.xml"/>',
+    '  <idPkg:Styles src="Resources/Styles.xml"/>',
+    '  <idPkg:Preferences src="Resources/Preferences.xml"/>',
+    '  <idPkg:Spread src="Spreads/Spread_us1.xml"/>',
+    '  <idPkg:Story src="Stories/Story_vcenter.xml"/>',
+    '  <idPkg:Story src="Stories/Story_bullet.xml"/>',
+    '  <idPkg:Story src="Stories/Story_multipara.xml"/>',
+    '</Document>',
+  ].join('\n');
+  const stylesXml = [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<idPkg:Styles xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">',
+    '  <RootParagraphStyleGroup Self="rps">',
+    '    <ParagraphStyle Self="ParagraphStyle/Body" Name="Body" PointSize="14">',
+    '      <Properties><AppliedFont type="string">微软雅黑</AppliedFont></Properties>',
+    '    </ParagraphStyle>',
+    '    <ParagraphStyle Self="ParagraphStyle/Bullets" Name="Bullets" PointSize="14" BulletsAndNumberingListType="BulletList">',
+    '      <Properties><AppliedFont type="string">微软雅黑</AppliedFont></Properties>',
+    '    </ParagraphStyle>',
+    '  </RootParagraphStyleGroup>',
+    '  <RootCharacterStyleGroup Self="rcs"/>',
+    '  <RootObjectStyleGroup Self="ros"/>',
+    '</idPkg:Styles>',
+  ].join('\n');
+  const spread1 = [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<idPkg:Spread xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">',
+    '  <Spread Self="us1" ItemTransform="1 0 0 1 0 0">',
+    '    <Page Self="up1" Name="1" GeometricBounds="0 0 600 800" ItemTransform="1 0 0 1 0 0"/>',
+    '    <TextFrame Self="u200" ParentStory="vcenter" ItemLayer="ul1" ItemTransform="1 0 0 1 0 0">',
+    '      <TextFramePreference VerticalJustification="CenterAlign"/>',
+    `      ${rectPath(20, 20, 400, 100)}`,
+    '    </TextFrame>',
+    '    <TextFrame Self="u201" ParentStory="bullet" ItemLayer="ul1" ItemTransform="1 0 0 1 0 0">',
+    `      ${rectPath(20, 120, 400, 220)}`,
+    '    </TextFrame>',
+    '    <TextFrame Self="u202" ParentStory="multipara" ItemLayer="ul1" ItemTransform="1 0 0 1 0 0">',
+    `      ${rectPath(20, 240, 400, 360)}`,
+    '    </TextFrame>',
+    '  </Spread>',
+    '</idPkg:Spread>',
+  ].join('\n');
+  const storyVcenter = [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<idPkg:Story xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging"><Story Self="vcenter">',
+    '  <ParagraphStyleRange AppliedParagraphStyle="ParagraphStyle/Body">',
+    '    <CharacterStyleRange FontStyle="Regular"><Content>ONE </Content></CharacterStyleRange>',
+    '    <CharacterStyleRange FontStyle="Bold"><Content>TWO</Content></CharacterStyleRange>',
+    '  </ParagraphStyleRange>',
+    '</Story></idPkg:Story>',
+  ].join('\n');
+  const storyBullet = [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<idPkg:Story xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging"><Story Self="bullet">',
+    '  <ParagraphStyleRange AppliedParagraphStyle="ParagraphStyle/Bullets">',
+    '    <CharacterStyleRange FontStyle="Bold"><Content>要点一</Content><Br/></CharacterStyleRange>',
+    '    <CharacterStyleRange FontStyle="Regular"><Content>要点二</Content></CharacterStyleRange>',
+    '  </ParagraphStyleRange>',
+    '</Story></idPkg:Story>',
+  ].join('\n');
+  const storyMultipara = [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<idPkg:Story xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging"><Story Self="multipara">',
+    '  <ParagraphStyleRange AppliedParagraphStyle="ParagraphStyle/Body" Justification="LeftAlign"><CharacterStyleRange><Content>首段左对齐</Content><Br/></CharacterStyleRange></ParagraphStyleRange>',
+    '  <ParagraphStyleRange AppliedParagraphStyle="ParagraphStyle/Body" Justification="RightAlign" SpaceBefore="25" LeftIndent="40"><CharacterStyleRange><Content>次段右对齐缩进</Content></CharacterStyleRange></ParagraphStyleRange>',
+    '</Story></idPkg:Story>',
+  ].join('\n');
+  const zip = buildZip([
+    { name: 'mimetype', data: 'application/vnd.adobe.indesign-idml-package', method: 0 },
+    { name: 'designmap.xml', data: designmapXml },
+    { name: 'Resources/Fonts.xml', data: '<?xml version="1.0"?><idPkg:Fonts xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging"><FontFamily Self="di1" Name="微软雅黑"><Font Self="di1f1" FontFamily="微软雅黑" FontStyleName="Regular"/></FontFamily></idPkg:Fonts>' },
+    { name: 'Resources/Graphic.xml', data: '<?xml version="1.0"?><idPkg:Graphic xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging"/>' },
+    { name: 'Resources/Styles.xml', data: stylesXml },
+    { name: 'Resources/Preferences.xml', data: '<?xml version="1.0"?><idPkg:Preferences xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging"><TextFramePreference TextColumnCount="1"/></idPkg:Preferences>' },
+    { name: 'Spreads/Spread_us1.xml', data: spread1 },
+    { name: 'Stories/Story_vcenter.xml', data: storyVcenter },
+    { name: 'Stories/Story_bullet.xml', data: storyBullet },
+    { name: 'Stories/Story_multipara.xml', data: storyMultipara },
+  ]);
+
+  withTempDir((tmp) => {
+    const outDir = path.join(tmp, 'flow-list-multi');
+    const res = convertIdmlToPreviewHtml({ inputBuffer: zip, outDir, converterVersion: '0.2.17' });
+    assert.equal(res.status, 'partial');
+    assert.ok(
+      res.warnings.some((w) => w.code === 'IDML_MULTI_PARAGRAPH_STYLE_APPROXIMATED'),
+      `expected IDML_MULTI_PARAGRAPH_STYLE_APPROXIMATED in ${JSON.stringify(res.warnings)}`,
+    );
+    const page1 = fs.readFileSync(path.join(outDir, 'pages', '1.html'), 'utf8');
+    // 垂直居中框内 runs 必须包裹在单个 .id-text-flow 中，避免 flex-direction:column 强制拆行
+    assert.match(page1, /<span class="id-text-flow"><span[^>]*>ONE <\/span><span[^>]*>TWO<\/span><\/span>/);
+    // 含字符 runs 的项目符号列表必须保留 .list-item.has-bullet
+    const bullets = page1.match(/<span class="list-item has-bullet">/g) || [];
+    assert.equal(bullets.length, 2, `expected 2 bullet list-items in:\n${page1}`);
+    assert.match(page1, /要点一/);
+    assert.match(page1, /要点二/);
+  });
+});

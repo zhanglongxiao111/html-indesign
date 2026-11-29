@@ -10,7 +10,7 @@ const path = require('node:path');
 const { HTML_DATA_ID_ATTRIBUTES } = require('../../protocol');
 const { blendModeCss } = require('./css-blend-mode');
 const { hasVectorPaths, vectorPathElements, vectorViewBox } = require('./vector-svg');
-const { renderTextContent, textContent } = require('./rich-text-html');
+const { renderTextContent, renderRichTextRuns, textContent } = require('./rich-text-html');
 const { renderTableContent, tableBoxHeight, tableFrameOverflow } = require('./table-html');
 const { assertReverseVisualHtmlContainerTag } = require('./safe-tags');
 const {
@@ -27,6 +27,8 @@ const {
   formatPx,
   formatNumber,
   requiredString,
+  styleByName,
+  indesignFeatures,
 } = require('./visual-html-utils');
 
 const PREVIEW_SCHEMA_VERSION = 1;
@@ -361,6 +363,7 @@ function buildPreviewCss(model, stackByFamily, compositeFonts) {
     '    .id-asset-slot > img.id-asset-slot-img { display: block; border: 0; }',
     '    .id-asset-slot > img.id-asset-slot-img[src=""] { opacity: 0; }',
     '    .id-master-item { pointer-events: none; }',
+    '    .id-text-flow { display: block; width: 100%; }',
     '    .id-table-mixed-text { margin: 0 0 4px 0; }',
     '    .id-table-mixed-inner { width: 100%; border-collapse: collapse; table-layout: fixed; }',
   ].join('\n');
@@ -438,8 +441,52 @@ function renderPreviewItem(item, model, ctx) {
   if (tag === 'figure') {
     return `  <figure ${attrs.join(' ')}>${escapeHtml(textContent(item))}</figure>`;
   }
-  const textHtml = rewriteFontFamiliesInHtmlStyles(renderTextContent(item, model), ctx.stackByFamily, ctx.compositeFonts);
-  return `  <${tag} ${attrs.join(' ')}>${textHtml}</${tag}>`;
+  const rawTextHtml = renderPreviewTextBody(item, model);
+  const textHtml = rewriteFontFamiliesInHtmlStyles(rawTextHtml, ctx.stackByFamily, ctx.compositeFonts);
+  // 垂直居中/底对齐使用 display:flex; flex-direction:column，必须把行内 runs 包在同一个流容器内，
+  // 防止多个直属 <span> 变成纵向 flex 项而被强制换行。
+  const isColumnFlex = /display\s*:\s*flex/i.test(inlineStyle) && /flex-direction\s*:\s*column/i.test(inlineStyle);
+  const bodyHtml = isColumnFlex && textHtml ? `<span class="id-text-flow">${textHtml}</span>` : textHtml;
+  return `  <${tag} ${attrs.join(' ')}>${bodyHtml}</${tag}>`;
+}
+
+const CIRCLE_NUMBERS = ['①', '②', '③', '④', '⑤', '⑥', '⑦', '⑧', '⑨', '⑩', '⑪', '⑫', '⑬', '⑭', '⑮', '⑯', '⑰', '⑱', '⑲', '⑳'];
+
+function renderPreviewTextBody(item, model) {
+  if (item.role === 'text') {
+    const paragraphStyle = styleByName(model, 'paragraphStyles', item.styleRefs && item.styleRefs.paragraphStyle);
+    const features = indesignFeatures(paragraphStyle);
+    const runs = item.content && Array.isArray(item.content.runs)
+      ? item.content.runs.filter((run) => run && run.text != null && String(run.text) !== '')
+      : [];
+    if (features.list && runs.length) {
+      return renderListWithRuns(runs, model, features.list);
+    }
+  }
+  return renderTextContent(item, model);
+}
+
+function renderListWithRuns(runs, model, list) {
+  const lines = [[]];
+  for (const run of runs) {
+    const parts = String(run.text).split(/\r\n|\r|\n/);
+    parts.forEach((part, idx) => {
+      if (idx > 0) lines.push([]);
+      if (part) lines[lines.length - 1].push({ ...run, text: part });
+    });
+  }
+  let counter = 1;
+  return lines.map((lineRuns) => {
+    const plain = lineRuns.map((r) => r.text).join('');
+    if (!plain.trim()) return '';
+    const inner = renderRichTextRuns(lineRuns, model, plain);
+    if (list.type === 'bullet') {
+      return `<span class="list-item has-bullet">${inner}</span>`;
+    }
+    const number = counter++;
+    const marker = list.isCircle ? (CIRCLE_NUMBERS[number - 1] || `(${number})`) : `${number}.`;
+    return `<span class="list-item has-number" data-number="${number}" data-circle="${attr(marker)}">${inner}</span>`;
+  }).filter(Boolean).join('\n');
 }
 
 function renderPreviewVector(item, model, masterInfo) {

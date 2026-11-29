@@ -328,6 +328,35 @@ function detectUnsupportedFeatures(entry, context, pageContext, textFields) {
         details: { ...loc, feature: 'ThreadedText', isContinuation: Boolean(prev && prev !== 'n') },
       });
     }
+    const paragraphs = textFields && textFields.story && textFields.story.paragraphs || [];
+    if (paragraphs.length >= 2) {
+      const sigs = new Set();
+      for (const para of paragraphs) {
+        const paraText = (para.segments || []).map((seg) => seg.text || '').join('').replace(/[\r\n\u0016]+/g, '').trim();
+        if (!paraText) continue;
+        const psrProps = context.props(para.psr);
+        const styleRef = psrProps.AppliedParagraphStyle;
+        const resolvePara = (key) => (Object.prototype.hasOwnProperty.call(psrProps, key)
+          ? psrProps[key]
+          : context.styles.resolve('paragraph', styleRef, key));
+        sigs.add([
+          resolvePara('Justification') || '',
+          resolvePara('SpaceBefore') || 0,
+          resolvePara('SpaceAfter') || 0,
+          resolvePara('LeftIndent') || 0,
+          resolvePara('RightIndent') || 0,
+          resolvePara('FirstLineIndent') || 0,
+        ].join('|'));
+      }
+      if (sigs.size > 1) {
+        warnings.push({
+          code: 'IDML_MULTI_PARAGRAPH_STYLE_APPROXIMATED',
+          message: `TextFrame ${entry.id} contains ${sigs.size} distinct paragraph-level layouts; box uses the first paragraph's alignment/spacing/indent.`,
+          source: 'idml-reader',
+          details: { ...loc, feature: 'MultiParagraphStyle', styleCount: sigs.size },
+        });
+      }
+    }
   }
 
   const unsupported = textFields && textFields.story && textFields.story.unsupported || [];
