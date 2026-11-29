@@ -20,7 +20,7 @@ test('npm package metadata publishes html-indesign as the Sa scoped plugin packa
   assert.equal(pkg.main, 'index.js');
   assert.equal(pkg.type, 'commonjs');
   assert.equal(pkg.author, 'Sa');
-  assert.equal(pkg.license, 'ISC');
+  assert.equal(pkg.license, 'AGPL-3.0-only');
   assert.equal(pkg.engines.node, '>=20.18.1');
   assert.equal(manifest.requires.node, '>=20.18.1');
 });

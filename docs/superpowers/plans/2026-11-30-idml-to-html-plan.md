@@ -1,0 +1,111 @@
+# IDML → 视觉 HTML 实施计划（issue #42）
+
+> 状态：进行中。分支 `feat/idml-to-html`。
+> 接手 Agent 先读本文件，再看文末「进度记录」，从第一个未完成项继续。
+
+## 1. 目标
+
+SA-AIAPP 素材库要在**没有 InDesign、没有浏览器**的 Linux Docker 里，把 worker 产出的 `.idml` 现场转成可翻页预览的固定版式 HTML。需求全文见 GitHub issue #42（10 条硬约束、输出形状、验收清单）。
+
+## 2. 核心思路
+
+不新建转换链路，只新增一个读取器，产出与 InDesign JSX 快照**同形**的 `reverse-snapshot` JSON，后面全部复用：
+
+```text
+现有：InDesign + _indesign_scripts/lib/hi_reverse*.jsxinc → reverse-snapshot.json
+新增：.idml → src/adapters/idml（纯 Node）           → reverse-snapshot.json（同形）
+共用：→ reverseSnapshotToSemanticModel → reconstructSemanticModel → semanticModelToHtml
+```
+
+**验收标准 = JSON 对齐。** 同一份文件，IDML 读取器输出的快照与 InDesign 导出的快照逐字段一致（允许的差异见 §5），HTML 自然一致，不单独验收 HTML。
+
+## 3. 标准答案怎么拿
+
+InDesign 能直接打开 `.idml`。对同一份 `.idml`：
+
+1. 用 `indesign-cli` 在 InDesign 打开该 `.idml`；
+2. 跑现有反向导出（`html.reverse_export`，`observation` 模式），取输出目录里的 `reverse-snapshot.json` 作为**标准答案**；
+3. IDML 读取器读同一份 `.idml`，输出我们的快照；
+4. 对比脚本逐字段比较。
+
+两边输入是同一个文件，不需要找原始 `.indd`。
+
+## 4. 已定决定
+
+| 事项 | 决定 |
+| --- | --- |
+| 代码位置 | `src/adapters/idml/`：只负责 IDML → reverse-snapshot，不写 HTML（遵守 adapter 边界） |
+| 字段口径 | 快照字段以 `hi_reverse*.jsxinc` 实际输出为准；不发明新字段。输出层若要新增 `data-id-*` 或 manifest 字段，先登记 `src/protocol/` 注册表 |
+| 对比脚本 | `scripts/audit-idml-snapshot-diff.js`：按页、按对象、按字段输出差异和通过率 |
+| 对象配对 | IDML `Self="u1e5fb"` 应为 InDesign 对象 id 的十六进制（0x1e5fb），先按 id 配对；对不上再按页 + 外框 + 类型配对，需实测确认 |
+| 样本 | 真实 IDML 和标准答案只放 `test/workspace/idml-samples/`（已忽略），不提交客户内容、客户名、私有路径；仓库里只放自制的小 IDML 夹具 |
+| 依赖 | 读 zip 可加一个小依赖（如 `fflate`/`yauzl`）；XML 用现有 `cheerio` 或轻量解析器。轻量入口不得加载 Playwright / Edge / 作者包 / 审计模块 |
+| 许可 | 本仓库已改为 AGPL-3.0-only（`LICENSE`、`package.json`） |
+
+## 5. 允许的差异
+
+| 字段 | 处理 |
+| --- | --- |
+| `metadata.exportedAt`、`sourceDocument`、`previewDirectory` | 不比较 |
+| `placedAsset.preview` 等预览图路径 | 不比较；IDML 路径不生成预览 |
+| 颜色 | JSX 用 InDesign 色彩管理换算 CMYK/Lab，Node 用公式近似；按色差阈值比较（阈值实测后写进脚本） |
+| 坐标、尺寸 | 数值容差（初定 0.01pt，实测后调整） |
+
+其他字段差异一律算缺陷。
+
+## 6. 参考项目（只读）
+
+已浅克隆到 `D:\AI\参考项目\html-indesign-idml\`，只看算法，不 vendoring：
+
+| 项目 | 看什么 | 许可 |
+| --- | --- | --- |
+| `IDML-Converter`（pitchprint） | IDML → Fabric.js：坐标、颜色、段落/字符/对象样式、图片，最接近本需求 | 无许可，**禁止复制代码** |
+| `idml-importer`（imgly） | `transforms.ts`、`font-resolver.ts`、`split-text-frames.ts`、主解析器 | AGPL-3.0，可参考；如改编须保留出处 |
+| `idml-to-pdf`（ch1nq） | 样式属性解析（`commom_text_properties.rs`）、变换 | MIT，可参考；如改编须保留版权声明 |
+
+其他：Scribus `plugins/import/idml`（C++，GPL），paged-media/paged（Rust 渲染引擎，AGPL）。
+
+## 7. 已知事实（2026-11-30 扫描 NAS 前 40 份 worker IDML）
+
+- 标准 OCF IDML，结构正常；样本来自少数项目，需扩大抽样确认。
+- **串接文本框 0、表格 0。** 第一版不支持串接和表格时进警告清单，扩大抽样后再定。
+- 常见对象：TextFrame、Rectangle + Image/PDF、Group、GraphicLine；透明度设置常见。
+- 单份 Spread XML 可达数 MB（大量 XMP / 元数据），解析时注意性能和内存。
+- 有文字 `FillColor="Color/Registration"`，需对照标准答案确认 InDesign 实际读回值。
+- worker 元数据有 `xmlErrors`，部分文件 XML 有损，读取器要能局部失败、进警告。
+
+## 8. 阶段与完成标准
+
+| 阶段 | 内容 | 完成标准 |
+| --- | --- | --- |
+| P0 准备 | 许可切换；参考项目克隆；从 NAS 扩大抽样，挑 ≥5 份（大小不一、≥1 份 `xmlErrors>0`、≥1 份图多、有表格则必选）；导出标准答案 | `test/workspace/idml-samples/<样本>/{input.idml, golden-snapshot.json}` 就绪 |
+| P1 对比脚本 | `scripts/audit-idml-snapshot-diff.js` + 单测 | 标准答案和自己比对全通过；能输出按字段的通过率 |
+| P2 骨架与几何 | zip/XML 读入；`document`、`pages`（id/index/bounds/margins/guides/appliedParentPageName）、`parentPages`、`layers`；对象 `id/type/bounds/layerName/visible/zIndex/parent`、组嵌套、`auditItems` | 页数、对象数、外框全部对齐 |
+| P3 文字 | Story 读取；段落/字符样式 BasedOn 级联 + 本地覆盖 → `textStyle`、`textRuns`、`text`、`textFrameStyle`；`styles`、字体（`Fonts.xml`、`FONT_POLICY.md`） | 文字与文字样式字段对齐 |
+| P4 外观 | 色板 → RGB（含 Tint）、填充/描边/透明度/圆角、`vectorGeometry` 路径、`effects` | 外观字段在容差内对齐；不支持的效果进警告 |
+| P5 图片 | `placedAsset`：`LinkResourceURI` 原文、文件名、图片外框、裁切；不读外链文件 | 图框数 = worker `linkCount` 口径；裁切与标准答案一致 |
+| P6 边界 | 串接文本框、表格、路径文字、绕排等：按抽样结果决定实现或进警告；`xmlErrors` 局部降级 | 无静默丢弃；警告带类型 + 数量 + 页码 |
+| P7 CLI 与输出 | `idml-to-html --input --out`；`manifest.json` + `styles.css` + `pages/<页码>.html`；图框占位（`src` 留空、相对裁切）；母版来源标记、跨页信息、`page_no`/`page_label`；安全清理（无脚本、无 `on*`、无外部网址）；输出逐字节确定；退出码 成功 / 部分成功 / 失败 + JSON 错误 | 同输入两次输出哈希一致；安全扫描通过 |
+| P8 验收与交付 | Linux（Docker `python:3.12-slim` + Node ≥20）跑通；每份样本报告页数 vs `pageCount`、图框数 vs `linkCount`、警告、耗时、峰值内存；契约文档写入 `docs/规范/`；同步 `HTML_INDESIGN_LIBRARY_SPEC.md`、`REVERSE_EXPORT.md`、`AGENTS.md` 仓库地图；在 issue #42 回复结果 | issue 验收 5 条全部有证据 |
+
+## 9. 约束提醒
+
+- 遵守 `AGENTS.md`：adapter 不写 HTML；新字段先登记 `src/protocol/`；兜底必须可见；失败早于假成功。
+- 读取器不访问网络、不读外链文件，外链地址原样输出。
+- 截图、客户内容只放 issue 或本地报告，不进仓库。
+- 每个阶段结束跑 `npm test`，并用对比脚本记录通过率。
+
+## 10. 进度记录
+
+接手时在此追加，不改历史行。
+
+- [x] 2026-11-30 许可改为 AGPL-3.0-only；参考项目克隆到 `D:\AI\参考项目\html-indesign-idml\`；本计划落地
+- [ ] P0 样本与标准答案
+- [ ] P1 对比脚本
+- [ ] P2 骨架与几何
+- [ ] P3 文字
+- [ ] P4 外观
+- [ ] P5 图片
+- [ ] P6 边界
+- [ ] P7 CLI 与输出
+- [ ] P8 验收与交付

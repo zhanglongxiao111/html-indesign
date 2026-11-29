@@ -47,7 +47,7 @@
     "agent"
   ],
   "author": "Sa",
-  "license": "ISC",
+  "license": "AGPL-3.0-only",
   "type": "commonjs",
   "engines": {
     "node": ">=20.18.1"

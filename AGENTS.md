@@ -114,6 +114,8 @@ PPTX -> src/adapters/pptx contracts / capabilities -> src/semantic-model（预�
 
 语义重建外部参考项目位于 `D:\AI\参考项目\html-indesign-semantic-reconstruction\`，当前包括 REIP、PdfPig、pdfminer.six 和 Docling。它们只能作为算法和架构参考，不能 vendoring 到本仓库，也不能直接复制大段实现。使用或更新这些参考项目时，必须同步查看 `docs/规范/SEMANTIC_RECONSTRUCTION.md` 的外部参考项目表。
 
+IDML 读取外部参考项目位于 `D:\AI\参考项目\html-indesign-idml\`（IDML-Converter、idml-importer、idml-to-pdf），同样只作算法参考，许可与用法见 `docs/superpowers/plans/2026-11-30-idml-to-html-plan.md`。本仓库许可为 AGPL-3.0-only。
+
 语义重建第一阶段是页面对象图证据层，详见 `docs/规范/SEMANTIC_OBJECT_GRAPH.md`。该阶段不得把 InDesign 文档图层名、图层编号或图层顺序当作语义证据；图层只能作为观察事实或格式可见性事实保留。
 
 ## 6. 文档入口
