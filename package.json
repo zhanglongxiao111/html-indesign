@@ -3,6 +3,9 @@
   "version": "0.2.17",
   "description": "Sa fixed semantic HTML and InDesign bidirectional translation plugin",
   "main": "index.js",
+  "bin": {
+    "html-indesign": "scripts/cli.js"
+  },
   "files": [
     "index.js",
     "src/",
@@ -16,6 +19,7 @@
     "docs/规范/SEMANTIC_PROTOCOL.md",
     "docs/规范/LABEL_PROTOCOL.md",
     "docs/规范/REVERSE_EXPORT.md",
+    "docs/规范/IDML_PREVIEW_CONTRACT.md",
     "docs/规范/FONT_POLICY.md",
     "docs/规范/AGENT_HTML_AUTHORING_GUIDE.md"
   ],
@@ -26,6 +30,8 @@
     "lint:authoring": "node scripts/lint-authoring.js",
     "preset:init": "node scripts/preset-init.js",
     "reverse:indesign": "node scripts/indesign-reverse-export.js",
+    "idml:to-html": "node scripts/idml-to-html.js",
+    "audit:idml-snapshot-diff": "node scripts/audit-idml-snapshot-diff.js",
     "audit:reverse-snapshot": "node scripts/audit-reverse-snapshot-structure.js",
     "audit:effective-diff": "node scripts/audit-effective-diff.js",
     "audit:parent-furniture": "node scripts/audit-parent-page-furniture.js",
@@ -37,7 +43,7 @@
     "plugin:validate": "indesign-cli plugin validate .",
     "plugin:install": "indesign-cli plugin install .",
     "pack:dry-run": "npm pack --dry-run --json",
-    "test": "node --test \"test/indesign-e2e-runner.test.js\" \"test/public-api.test.js\" \"test/architecture/**/*.test.js\" \"test/artifacts/**/*.test.js\" \"test/authoring/**/*.test.js\" \"test/e2e-fixtures/**/*.test.js\" \"test/fixtures/**/*.test.js\" \"test/indesign-cli-plugin/**/*.test.js\" \"test/indesign-executor/**/*.test.js\" \"test/indesign-to-html/**/*.test.js\" \"test/html-to-indesign/**/*.test.js\" \"test/protocol/**/*.test.js\" \"test/reference/**/*.test.js\" \"test/semantic-model/**/*.test.js\" \"test/semantic-preset/**/*.test.js\" \"test/semantic-reconstruction/**/*.test.js\" \"test/shared/**/*.test.js\" \"test/skills/**/*.test.js\""
+    "test": "node --test \"test/indesign-e2e-runner.test.js\" \"test/public-api.test.js\" \"test/architecture/**/*.test.js\" \"test/artifacts/**/*.test.js\" \"test/authoring/**/*.test.js\" \"test/e2e-fixtures/**/*.test.js\" \"test/fixtures/**/*.test.js\" \"test/indesign-cli-plugin/**/*.test.js\" \"test/indesign-executor/**/*.test.js\" \"test/indesign-to-html/**/*.test.js\" \"test/html-to-indesign/**/*.test.js\" \"test/idml/**/*.test.js\" \"test/protocol/**/*.test.js\" \"test/reference/**/*.test.js\" \"test/semantic-model/**/*.test.js\" \"test/semantic-preset/**/*.test.js\" \"test/semantic-reconstruction/**/*.test.js\" \"test/shared/**/*.test.js\" \"test/skills/**/*.test.js\""
   },
   "keywords": [
     "indesign",
@@ -47,7 +53,7 @@
     "agent"
   ],
   "author": "Sa",
-  "license": "ISC",
+  "license": "AGPL-3.0-only",
   "type": "commonjs",
   "engines": {
     "node": ">=20.18.1"

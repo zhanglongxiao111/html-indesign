@@ -3,6 +3,7 @@ const pptxContracts = require('./src/adapters/pptx/contracts');
 const pptxCapabilities = require('./src/adapters/pptx/capabilities');
 const adapters = {
   html: require('./src/adapters/html'),
+  idml: require('./src/adapters/idml'),
   indesign: require('./src/adapters/indesign'),
   pptx: Object.freeze({
     PPTX_FORMAT_EXTENSIONS: pptxContracts.PPTX_FORMAT_EXTENSIONS,

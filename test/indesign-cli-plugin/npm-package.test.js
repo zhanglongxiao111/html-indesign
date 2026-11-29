@@ -20,7 +20,7 @@ test('npm package metadata publishes html-indesign as the Sa scoped plugin packa
   assert.equal(pkg.main, 'index.js');
   assert.equal(pkg.type, 'commonjs');
   assert.equal(pkg.author, 'Sa');
-  assert.equal(pkg.license, 'ISC');
+  assert.equal(pkg.license, 'AGPL-3.0-only');
   assert.equal(pkg.engines.node, '>=20.18.1');
   assert.equal(manifest.requires.node, '>=20.18.1');
 });
@@ -40,6 +40,7 @@ test('npm package ships only runtime plugin files and keeps workspace artifacts 
     'docs/规范/SEMANTIC_PROTOCOL.md',
     'docs/规范/LABEL_PROTOCOL.md',
     'docs/规范/REVERSE_EXPORT.md',
+    'docs/规范/IDML_PREVIEW_CONTRACT.md',
     'docs/规范/FONT_POLICY.md',
     'docs/规范/AGENT_HTML_AUTHORING_GUIDE.md',
   ]);

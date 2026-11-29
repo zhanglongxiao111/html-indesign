@@ -24,11 +24,13 @@
 | `规范/SEMANTIC_PROTOCOL.md` | 固定语义 HTML 协议 |
 | `规范/LABEL_PROTOCOL.md` | HTML 与 InDesign 双向标签协议 |
 | `规范/REVERSE_EXPORT.md` | InDesign 反向导出和语义化迁移规范 |
+| `规范/IDML_PREVIEW_CONTRACT.md` | 无 InDesign/无浏览器的 `.idml` → 固定版式预览 HTML 契约（issue #42） |
 | `规范/SEMANTIC_RECONSTRUCTION.md` | 语义重建层、算法边界、报告和候选算法 |
 | `规范/SEMANTIC_OBJECT_GRAPH.md` | 语义重建第一阶段页面对象图证据层规范 |
 | `规范/FONT_POLICY.md` | 项目公共字体库、字体 token、映射和预检规范 |
 | `superpowers/specs/2026-07-06-semantic-reconstruction-algorithm-roadmap.md` | 语义重建阶段 0 准入、R1–R9 依赖、验收切换和前置条件路线图 |
 | `superpowers/plans/2026-07-11-semantic-reconstruction-stage0-implementation-plan.md` | 语义重建阶段 0A–0F 的轻量实施步骤、文件范围和验证命令 |
+| `superpowers/plans/2026-11-30-idml-to-html-plan.md` | 无 InDesign 的 IDML → reverse-snapshot → 视觉 HTML 路径（issue #42），以 InDesign 快照 JSON 对齐为验收标准 |
 | `superpowers/plans/2026-07-15-indesign-cli-plugin-performance-and-feedback-plan.md` | CLI 与 HTML 插件的失败即停、真实 InDesign 对象保真核对、明确反馈和启动开销轻量实施计划 |
 | `superpowers/specs/2026-07-06-agent-editability-benchmark-design.md` | 语义重建算法的 Agent 编辑任务行为基准设计 |
 | `superpowers/specs/2026-05-31-protocol-field-registry-architecture-design.md` | 已落地的协议字段注册表、多格式能力矩阵和 PPTX 适配边界设计，作为追溯和边界参考 |
