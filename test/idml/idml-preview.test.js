@@ -854,3 +854,86 @@ test('cross-spread background stays behind right-page foreground using unified s
     assert.ok(Number(bgMatch[1]) < Number(fgMatch[1]), `cross-spread bg z-index (${bgMatch[1]}) must be < right-page fg z-index (${fgMatch[1]})`);
   });
 });
+
+test('child master OverrideList suppresses hidden ancestor master items and rotated TextFrame emits explicit warning', () => {
+  const designmapXml = [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<Document xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging" Self="d" Name="master-chain-rot.indd">',
+    '  <Layer Self="ul1" Name="图层 1" Visible="true" Printable="true"/>',
+    '  <idPkg:Fonts src="Resources/Fonts.xml"/>',
+    '  <idPkg:Graphic src="Resources/Graphic.xml"/>',
+    '  <idPkg:Styles src="Resources/Styles.xml"/>',
+    '  <idPkg:Preferences src="Resources/Preferences.xml"/>',
+    '  <idPkg:MasterSpread src="MasterSpreads/MasterSpread_ma.xml"/>',
+    '  <idPkg:MasterSpread src="MasterSpreads/MasterSpread_mb.xml"/>',
+    '  <idPkg:Spread src="Spreads/Spread_us1.xml"/>',
+    '  <idPkg:Story src="Stories/Story_a_foot.xml"/>',
+    '  <idPkg:Story src="Stories/Story_a_keep.xml"/>',
+    '  <idPkg:Story src="Stories/Story_rot.xml"/>',
+    '</Document>',
+  ].join('\n');
+  const masterA = [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<idPkg:MasterSpread xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">',
+    '  <MasterSpread Self="ma" Name="A-祖先母版" ItemTransform="1 0 0 1 0 0">',
+    '    <Page Self="ma1" Name="A" GeometricBounds="0 0 600 800" ItemTransform="1 0 0 1 0 0"/>',
+    '    <TextFrame Self="u100" ParentStory="a_foot" ItemLayer="ul1" ItemTransform="1 0 0 1 0 0">',
+    `      ${rectPath(20, 550, 300, 580)}`,
+    '    </TextFrame>',
+    '    <TextFrame Self="u101" ParentStory="a_keep" ItemLayer="ul1" ItemTransform="1 0 0 1 0 0">',
+    `      ${rectPath(20, 20, 300, 50)}`,
+    '    </TextFrame>',
+    '  </MasterSpread>',
+    '</idPkg:MasterSpread>',
+  ].join('\n');
+  // B-子母版继承 A-祖先母版，并通过 OverrideList="u100 n" 隐藏祖先页脚 u100
+  const masterB = [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<idPkg:MasterSpread xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">',
+    '  <MasterSpread Self="mb" Name="B-子母版" ItemTransform="1 0 0 1 0 0">',
+    '    <Page Self="mb1" Name="B" AppliedMaster="ma" OverrideList="u100 n" GeometricBounds="0 0 600 800" ItemTransform="1 0 0 1 0 0"/>',
+    '  </MasterSpread>',
+    '</idPkg:MasterSpread>',
+  ].join('\n');
+  const spread1 = [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<idPkg:Spread xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">',
+    '  <Spread Self="us1" ItemTransform="1 0 0 1 0 0">',
+    '    <Page Self="up1" Name="1" AppliedMaster="mb" GeometricBounds="0 0 600 800" ItemTransform="1 0 0 1 0 0"/>',
+    '    <TextFrame Self="u200" ParentStory="rot" ItemLayer="ul1" ItemTransform="0 1 -1 0 500 0">',
+    `      ${rectPath(0, 0, 400, 40)}`,
+    '    </TextFrame>',
+    '  </Spread>',
+    '</idPkg:Spread>',
+  ].join('\n');
+  const mkStory = (self, txt) => `<?xml version="1.0"?><idPkg:Story xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging"><Story Self="${self}"><ParagraphStyleRange AppliedParagraphStyle="ParagraphStyle/Body"><CharacterStyleRange><Content>${txt}</Content></CharacterStyleRange></ParagraphStyleRange></Story></idPkg:Story>`;
+  const zip = buildZip([
+    { name: 'mimetype', data: 'application/vnd.adobe.indesign-idml-package', method: 0 },
+    { name: 'designmap.xml', data: designmapXml },
+    { name: 'Resources/Fonts.xml', data: '<?xml version="1.0"?><idPkg:Fonts xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging"><FontFamily Self="di1" Name="微软雅黑"><Font Self="di1f1" FontFamily="微软雅黑" FontStyleName="Regular"/></FontFamily></idPkg:Fonts>' },
+    { name: 'Resources/Graphic.xml', data: '<?xml version="1.0"?><idPkg:Graphic xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging"/>' },
+    { name: 'Resources/Styles.xml', data: '<?xml version="1.0"?><idPkg:Styles xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging"><RootParagraphStyleGroup Self="rps"><ParagraphStyle Self="ParagraphStyle/Body" Name="Body" PointSize="14"><Properties><AppliedFont type="string">微软雅黑</AppliedFont></Properties></ParagraphStyle></RootParagraphStyleGroup><RootCharacterStyleGroup Self="rcs"/><RootObjectStyleGroup Self="ros"/></idPkg:Styles>' },
+    { name: 'Resources/Preferences.xml', data: '<?xml version="1.0"?><idPkg:Preferences xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging"><TextFramePreference TextColumnCount="1"/></idPkg:Preferences>' },
+    { name: 'MasterSpreads/MasterSpread_ma.xml', data: masterA },
+    { name: 'MasterSpreads/MasterSpread_mb.xml', data: masterB },
+    { name: 'Spreads/Spread_us1.xml', data: spread1 },
+    { name: 'Stories/Story_a_foot.xml', data: mkStory('a_foot', 'ANCESTOR-HIDDEN-FOOTER') },
+    { name: 'Stories/Story_a_keep.xml', data: mkStory('a_keep', 'ANCESTOR-KEPT-HEADER') },
+    { name: 'Stories/Story_rot.xml', data: mkStory('rot', 'ROTATED-SIDE-LABEL') },
+  ]);
+
+  withTempDir((tmp) => {
+    const outDir = path.join(tmp, 'mc-rot');
+    const res = convertIdmlToPreviewHtml({ inputBuffer: zip, outDir, converterVersion: '0.2.17' });
+    assert.equal(res.status, 'partial');
+    assert.equal(res.exitCode, 2);
+    assert.ok(
+      res.warnings.some((w) => w.code === 'IDML_ROTATED_TEXT_APPROXIMATED'),
+      `expected IDML_ROTATED_TEXT_APPROXIMATED in ${JSON.stringify(res.warnings)}`,
+    );
+    const page1 = fs.readFileSync(path.join(outDir, 'pages', '1.html'), 'utf8');
+    assert.doesNotMatch(page1, /ANCESTOR-HIDDEN-FOOTER/);
+    assert.match(page1, /ANCESTOR-KEPT-HEADER/);
+    assert.match(page1, /ROTATED-SIDE-LABEL/);
+  });
+});

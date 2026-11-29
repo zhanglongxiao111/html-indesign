@@ -307,6 +307,16 @@ function detectUnsupportedFeatures(entry, context, pageContext, textFields) {
   }
 
   if (entry.tag === 'TextFrame') {
+    const m = entry.matrix;
+    if (Array.isArray(m) && (Math.abs(m[1]) > 0.01 || Math.abs(m[2]) > 0.01 || m[0] < -0.01 || m[3] < -0.01)) {
+      const angleDeg = Math.round(((Math.atan2(m[1], m[0]) * 180) / Math.PI) * 100) / 100;
+      warnings.push({
+        code: 'IDML_ROTATED_TEXT_APPROXIMATED',
+        message: `TextFrame ${entry.id} has rotation/skew transform (${angleDeg}deg); rendered using axis-aligned bounds without CSS rotation.`,
+        source: 'idml-reader',
+        details: { ...loc, feature: 'RotatedTextFrame', angleDeg },
+      });
+    }
     const next = entry.element.attrs.NextTextFrame;
     const prev = entry.element.attrs.PreviousTextFrame;
     if ((next && next !== 'n') || (prev && prev !== 'n')) {

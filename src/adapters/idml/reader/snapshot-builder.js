@@ -184,6 +184,7 @@ function readParentPages(context) {
         pageIndex: pageIndexInSpread,
         side: resolvePageSide(page, pageIndexInSpread, spreadInfo, context, { master: true }),
         bounds: pageBounds(page),
+        overrideIds: parseOverrideIds(page.element.attrs.OverrideList),
         items: pageTopItems,
         auditItems: pageAuditItems,
       });

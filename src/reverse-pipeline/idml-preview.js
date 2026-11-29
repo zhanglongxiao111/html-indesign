@@ -117,18 +117,28 @@ function preparePreviewSnapshot(snapshot, meta = {}) {
     const overrideSet = new Set(pageMeta.overrideIds || []);
     const rankedEntries = [];
 
-    // 1) 母版链（外层祖先 → 直接母版）
+    // 1) 母版链（外层祖先 → 直接母版）：叠加祖先母版时，合并文档页与所有后代母版对应页的 OverrideList。
     const chain = resolveMasterChain(pageMeta.appliedMasterSelf, mastersBySelf);
-    chain.forEach((master, depth) => {
+    const resolvedMasterPages = chain.map((master) => {
       const masterPages = Array.isArray(master.pages) ? master.pages : [];
-      if (!masterPages.length) return;
-      const masterPage = selectMasterPage(masterPages, pageMeta);
+      return masterPages.length ? selectMasterPage(masterPages, pageMeta) : null;
+    });
+    chain.forEach((master, depth) => {
+      const masterPage = resolvedMasterPages[depth];
       if (!masterPage) return;
+
+      const effectiveOverrideSet = new Set(overrideSet);
+      for (let d = depth + 1; d < resolvedMasterPages.length; d += 1) {
+        const descendantPage = resolvedMasterPages[d];
+        for (const ovId of (descendantPage && descendantPage.overrideIds) || []) {
+          effectiveOverrideSet.add(ovId);
+        }
+      }
 
       const flatMasterItems = flattenItemsForPreview(
         masterPage.items || [],
         masterPage.auditItems || [],
-        { overrideSet, threadedSet, pageNo, warnings: previewWarnings },
+        { overrideSet: effectiveOverrideSet, threadedSet, pageNo, warnings: previewWarnings },
       );
       const pageW = Number(page.bounds && page.bounds.width) || 0;
       const pageH = Number(page.bounds && page.bounds.height) || 0;
