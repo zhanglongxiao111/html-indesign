@@ -21,14 +21,22 @@ SA-AIAPP 素材库要在**没有 InDesign、没有浏览器**的 Linux Docker �
 
 ## 3. 标准答案怎么拿
 
-InDesign 能直接打开 `.idml`。对同一份 `.idml`：
+**用本地端到端测试产物，不用 NAS 上的 worker IDML。** 实测（2026-11-30）在 InDesign 里打开 worker IDML 会卡死或崩溃：IDML 里的外链指向 NAS，经远程穿透检查链接极慢。本地 e2e 产物的外链都在本机。
 
-1. 用 `indesign-cli` 在 InDesign 打开该 `.idml`；
-2. 跑现有反向导出（`html.reverse_export`，`observation` 模式），取输出目录里的 `reverse-snapshot.json` 作为**标准答案**；
-3. IDML 读取器读同一份 `.idml`，输出我们的快照；
-4. 对比脚本逐字段比较。
+对同一份 `.indd`：
 
-两边输入是同一个文件，不需要找原始 `.indd`。
+1. `node scripts/idml-golden-snapshot.js --idml <source.indd> --out <golden-snapshot.json>`（脚本名沿用，`.indd`/`.idml` 都能打开；需 `INDESIGN_CLI_BIN` 指向 `indesign-cli`），用现有 JSX 导出**标准答案**；
+2. 同一份文档导出的 `.idml` 作为读取器输入：`node scripts/idml-to-snapshot.js --idml <input.idml> --out <ours-snapshot.json>`；
+3. `node scripts/audit-idml-snapshot-diff.js --expected <golden> --actual <ours> --out <diff-report.json>` 逐字段比较。
+
+当前样本（均在 `test/workspace/idml-samples/`，已忽略）：
+
+| 样本 | 来源 | 说明 |
+| --- | --- | --- |
+| `lanshan-v6` | `test/workspace/author-package-investigation/build-corrected-v6/` | 30 页建筑汇报 e2e 产物，带 `html_indesign` 标签；`input.idml` 为 InDesign 导出 |
+| 待加 | `test/workspace/human-roundtrip-src/human-source.indd` | 人做 INDD，无标签，需先确认外链在本机 |
+
+worker（indd-utils）IDML 的结构差异另行验证：对同一份本地 `.indd` 用 indd-utils 转出 IDML，与同一标准答案比较。
 
 ## 4. 已定决定
 
@@ -100,9 +108,10 @@ InDesign 能直接打开 `.idml`。对同一份 `.idml`：
 接手时在此追加，不改历史行。
 
 - [x] 2026-11-30 许可改为 AGPL-3.0-only；参考项目克隆到 `D:\AI\参考项目\html-indesign-idml\`；本计划落地
-- [ ] P0 样本与标准答案
-- [ ] P1 对比脚本
-- [ ] P2 骨架与几何
+- [x] 2026-11-30 P0（部分）：`lanshan-v6` 标准答案就绪（InDesign 导出 28s）；NAS worker IDML 在 InDesign 打开会卡死，改用本地 e2e 产物
+- [x] 2026-11-30 P1：`src/adapters/idml/audit/snapshot-diff.js` + `scripts/audit-idml-snapshot-diff.js` + 单测
+- [x] 2026-11-30 P2：零依赖 zip/XML 读入、页面/母版/图层/参考线、对象树、外框、z 序、标签。`lanshan-v6` 上 id、类型、外框、图层、参考线、页面 z 序全部对齐；总字段通过率 91.5%（剩余为文字/外观/图片字段）。已知小差：母版对象 `zIndex` 6 处有 4 处差 1
+- [ ] P0 补样本：人做 INDD、indd-utils 产出的 IDML
 - [ ] P3 文字
 - [ ] P4 外观
 - [ ] P5 图片
