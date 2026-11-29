@@ -320,6 +320,15 @@ function detectUnsupportedFeatures(entry, context, pageContext, textFields) {
   }
 
   const unsupported = textFields && textFields.story && textFields.story.unsupported || [];
+  const tableCount = unsupported.filter((feature) => feature === 'Table').length;
+  if (tableCount > 1) {
+    warnings.push({
+      code: 'IDML_MULTIPLE_TABLES_IN_STORY_OMITTED',
+      message: `Story on item ${entry.id} contains ${tableCount} tables; only the first table is rendered.`,
+      source: 'idml-reader',
+      details: { ...loc, feature: 'MultipleTables', tableCount, omittedCount: tableCount - 1 },
+    });
+  }
   for (const feature of new Set(unsupported)) {
     if (feature === 'Table') continue;
     const code = feature === 'AnchoredObject'

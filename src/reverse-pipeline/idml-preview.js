@@ -158,6 +158,7 @@ function preparePreviewSnapshot(snapshot, meta = {}) {
     const pageW = Number(page.bounds && page.bounds.width) || 0;
     const pageH = Number(page.bounds && page.bounds.height) || 0;
     const isMultiPageSpread = Number(pageMeta.spreadPageCount || 1) > 1;
+    const spreadZOrderByItemId = pageMeta.spreadZOrderByItemId || {};
     const flatPageItems = flattenItemsForPreview(
       page.items || [],
       page.auditItems || [],
@@ -166,17 +167,21 @@ function preparePreviewSnapshot(snapshot, meta = {}) {
     const seenPageOriginalIds = new Set();
     for (const item of flatPageItems) {
       if (isMultiPageSpread && !intersectsPageInterior(item.bounds, pageW, pageH)) continue;
-      if (item.id) seenPageOriginalIds.add(String(item.id));
+      const origId = item.id ? String(item.id) : '';
+      if (origId) seenPageOriginalIds.add(origId);
+      const unifiedZ = origId && Number.isFinite(spreadZOrderByItemId[origId])
+        ? spreadZOrderByItemId[origId]
+        : (Number.isFinite(Number(item.zIndex)) ? Number(item.zIndex) : 0);
       rankedEntries.push({
         layerRank: layerRank(item.layerName, layerRankByName),
         isPage: 1,
         masterDepth: 0,
-        origZ: Number.isFinite(Number(item.zIndex)) ? Number(item.zIndex) : 0,
+        origZ: unifiedZ,
         item: sanitizeItemForPreview(stripLabels({ ...item })),
       });
     }
 
-    // 2b) 多页跨页中来自相邻页归属的跨页编组子项或跨中缝对象（已按本页坐标系投影）
+    // 2b) 多页跨页中来自相邻页归属的跨页编组子项或跨中缝对象（已按本页坐标系投影，复用统一跨页堆叠序号）
     for (const rec of pageMeta.crossSpreadItems || []) {
       const rawItem = rec && rec.item;
       if (!rawItem) continue;
@@ -188,11 +193,14 @@ function preparePreviewSnapshot(snapshot, meta = {}) {
         adjusted = { ...adjusted, text: '', textRuns: [], textStyle: null, table: null };
       }
       adjusted = applyInheritedCompositing(adjusted, rec.compositing);
+      const unifiedZ = Number.isFinite(rec.spreadZOrder)
+        ? rec.spreadZOrder
+        : (Number.isFinite(Number(adjusted.zIndex)) ? Number(adjusted.zIndex) : 0);
       rankedEntries.push({
         layerRank: layerRank(adjusted.layerName, layerRankByName),
         isPage: 1,
         masterDepth: 0,
-        origZ: Number.isFinite(Number(adjusted.zIndex)) ? Number(adjusted.zIndex) : 0,
+        origZ: unifiedZ,
         item: sanitizeItemForPreview(stripLabels({ ...adjusted })),
       });
     }

@@ -779,3 +779,78 @@ test('mixed text + table in one TextFrame preserves text before/after table and 
     assert.ok(iBefore >= 0 && iCell > iBefore && iAfter > iCell, `unexpected order in page1: ${page1}`);
   });
 });
+
+test('cross-spread background stays behind right-page foreground using unified spread z-order, and multi-table Story emits explicit warning', () => {
+  const designmapXml = [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<Document xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging" Self="d" Name="zorder-multitable.indd">',
+    '  <Layer Self="ul1" Name="图层 1" Visible="true" Printable="true"/>',
+    '  <idPkg:Fonts src="Resources/Fonts.xml"/>',
+    '  <idPkg:Graphic src="Resources/Graphic.xml"/>',
+    '  <idPkg:Styles src="Resources/Styles.xml"/>',
+    '  <idPkg:Preferences src="Resources/Preferences.xml"/>',
+    '  <idPkg:Spread src="Spreads/Spread_us1.xml"/>',
+    '  <idPkg:Story src="Stories/Story_fg.xml"/>',
+    '  <idPkg:Story src="Stories/Story_two_tables.xml"/>',
+    '</Document>',
+  ].join('\n');
+  // IDML Spread 子元素按底 → 顶排列：u300（底层跨中缝背景，面积偏左页）在先，u301（顶层右页前景）在后
+  const spreadXml = [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<idPkg:Spread xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">',
+    '  <Spread Self="us1" BindingLocation="1" ItemTransform="1 0 0 1 0 0">',
+    '    <Page Self="up1" Name="1" GeometricBounds="0 0 600 800" ItemTransform="1 0 0 1 0 0"/>',
+    '    <Page Self="up2" Name="2" GeometricBounds="0 0 600 800" ItemTransform="1 0 0 1 800 0"/>',
+    '    <Rectangle Self="u300" FillColor="Color/Brand" ItemLayer="ul1" ItemTransform="1 0 0 1 0 0">',
+    `      ${rectPath(100, 50, 1000, 300)}`,
+    '    </Rectangle>',
+    '    <TextFrame Self="u301" ParentStory="fg" ItemLayer="ul1" ItemTransform="1 0 0 1 800 0">',
+    `      ${rectPath(40, 80, 300, 160)}`,
+    '    </TextFrame>',
+    '    <TextFrame Self="u302" ParentStory="two_tables" ItemLayer="ul1" ItemTransform="1 0 0 1 0 0">',
+    `      ${rectPath(40, 350, 400, 520)}`,
+    '    </TextFrame>',
+    '  </Spread>',
+    '</idPkg:Spread>',
+  ].join('\n');
+  const twoTablesStory = [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<idPkg:Story xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">',
+    '  <Story Self="two_tables">',
+    '    <ParagraphStyleRange AppliedParagraphStyle="ParagraphStyle/Body">',
+    '      <CharacterStyleRange><Table Self="ut1" BodyRowCount="1" ColumnCount="1"><Row Self="r1" SingleRowHeight="20"/><Column Self="c1" SingleColumnWidth="100"/><Cell Self="ut1_0_0" Name="0:0"><ParagraphStyleRange><CharacterStyleRange><Content>T1</Content></CharacterStyleRange></ParagraphStyleRange></Cell></Table></CharacterStyleRange>',
+    '      <CharacterStyleRange><Table Self="ut2" BodyRowCount="1" ColumnCount="1"><Row Self="r2" SingleRowHeight="20"/><Column Self="c2" SingleColumnWidth="100"/><Cell Self="ut2_0_0" Name="0:0"><ParagraphStyleRange><CharacterStyleRange><Content>T2</Content></CharacterStyleRange></ParagraphStyleRange></Cell></Table></CharacterStyleRange>',
+    '    </ParagraphStyleRange>',
+    '  </Story>',
+    '</idPkg:Story>',
+  ].join('\n');
+  const fgStory = '<?xml version="1.0"?><idPkg:Story xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging"><Story Self="fg"><ParagraphStyleRange AppliedParagraphStyle="ParagraphStyle/Body"><CharacterStyleRange><Content>RIGHT-FG</Content></CharacterStyleRange></ParagraphStyleRange></Story></idPkg:Story>';
+  const zip = buildZip([
+    { name: 'mimetype', data: 'application/vnd.adobe.indesign-idml-package', method: 0 },
+    { name: 'designmap.xml', data: designmapXml },
+    { name: 'Resources/Fonts.xml', data: '<?xml version="1.0"?><idPkg:Fonts xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging"><FontFamily Self="di1" Name="微软雅黑"><Font Self="di1f1" FontFamily="微软雅黑" FontStyleName="Regular"/></FontFamily></idPkg:Fonts>' },
+    { name: 'Resources/Graphic.xml', data: '<?xml version="1.0"?><idPkg:Graphic xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging"><Color Self="Color/Brand" Model="Process" Space="RGB" ColorValue="20 50 74"/></idPkg:Graphic>' },
+    { name: 'Resources/Styles.xml', data: '<?xml version="1.0"?><idPkg:Styles xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging"><RootParagraphStyleGroup Self="rps"><ParagraphStyle Self="ParagraphStyle/Body" Name="Body" PointSize="14"><Properties><AppliedFont type="string">微软雅黑</AppliedFont></Properties></ParagraphStyle></RootParagraphStyleGroup><RootCharacterStyleGroup Self="rcs"/><RootObjectStyleGroup Self="ros"/></idPkg:Styles>' },
+    { name: 'Resources/Preferences.xml', data: '<?xml version="1.0"?><idPkg:Preferences xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging"><DocumentPreference FacingPages="true"/><TextFramePreference TextColumnCount="1"/></idPkg:Preferences>' },
+    { name: 'Spreads/Spread_us1.xml', data: spreadXml },
+    { name: 'Stories/Story_fg.xml', data: fgStory },
+    { name: 'Stories/Story_two_tables.xml', data: twoTablesStory },
+  ]);
+
+  withTempDir((tmp) => {
+    const outDir = path.join(tmp, 'zorder-out');
+    const res = convertIdmlToPreviewHtml({ inputBuffer: zip, outDir, converterVersion: '0.2.17' });
+    assert.equal(res.status, 'partial');
+    assert.equal(res.exitCode, 2);
+    assert.ok(
+      res.warnings.some((w) => w.code === 'IDML_MULTIPLE_TABLES_IN_STORY_OMITTED'),
+      `expected IDML_MULTIPLE_TABLES_IN_STORY_OMITTED in ${JSON.stringify(res.warnings)}`,
+    );
+
+    const page2 = fs.readFileSync(path.join(outDir, 'pages', '2.html'), 'utf8');
+    const bgMatch = page2.match(/data-item-id="768"[^>]*z-index:(\d+)/); // 0x300 = 768
+    const fgMatch = page2.match(/data-item-id="769"[^>]*z-index:(\d+)/); // 0x301 = 769
+    assert.ok(bgMatch && fgMatch, `missing bg/fg on page2:\n${page2}`);
+    assert.ok(Number(bgMatch[1]) < Number(fgMatch[1]), `cross-spread bg z-index (${bgMatch[1]}) must be < right-page fg z-index (${fgMatch[1]})`);
+  });
+});

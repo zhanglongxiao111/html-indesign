@@ -238,10 +238,17 @@ function serializePage(page, index, spreadInfo, context, metaInfo = {}) {
     });
     return {
       item: serialized,
+      spreadZOrder: rec.spreadZOrder,
       compositing: rec.compositing,
       groupMeta: rec.groupMeta,
     };
   });
+  const spreadZOrderByItemId = {};
+  for (const entry of page.allEntries) {
+    if (entry.reversible && Number.isFinite(entry.spreadZOrder)) {
+      spreadZOrderByItemId[entry.id] = entry.spreadZOrder;
+    }
+  }
   context.pageMeta.push({
     pageNo,
     pageLabel,
@@ -255,6 +262,7 @@ function serializePage(page, index, spreadInfo, context, metaInfo = {}) {
     appliedMasterSelf,
     appliedMasterName: appliedParentPageName,
     overrideIds: parseOverrideIds(page.element.attrs.OverrideList),
+    spreadZOrderByItemId,
     crossSpreadItems,
   });
   return {
@@ -369,23 +377,33 @@ function readSpread(spread, context, { master }) {
   const ordered = topElements
     .map((element, xmlIndex) => ({ element, xmlIndex, layer: context.layerBySelf.get(element.attrs.ItemLayer) }))
     .sort((a, b) => (master ? 0 : (layerIndex(b.layer) - layerIndex(a.layer))) || (b.xmlIndex - a.xmlIndex));
+  const builtEntries = [];
+  const spreadAllEntries = [];
   for (let ordIndex = 0; ordIndex < ordered.length; ordIndex += 1) {
     const { element } = ordered[ordIndex];
     const entry = buildEntry(element, IDENTITY, null, spreadInfo, context, null);
+    builtEntries.push(entry);
+    collectAll(entry, spreadAllEntries);
+  }
+  // 在页面分配前为整个跨页建立统一的全局堆叠序号（越靠顶越大），保留编组子项相对顺序。
+  const totalSpreadEntries = spreadAllEntries.length;
+  for (let idx = 0; idx < totalSpreadEntries; idx += 1) {
+    spreadAllEntries[idx].spreadZOrder = totalSpreadEntries - 1 - idx;
+  }
+  for (const entry of builtEntries) {
     // 母版跨页的粘贴板对象也归入母版（HI.reverseParentPageItems 读 masterSpread.allPageItems）。
     const page = assignPage(entry.spreadBounds, pages) || (master ? pages[0] : null);
     if (!page) continue;
     page.topEntries.push(entry);
     collectAll(entry, page.allEntries);
     if (!master && pages.length > 1) {
-      const zOrder = ordered.length - 1 - ordIndex;
-      collectCrossSpreadLeaves(entry, { opacity: 100, blendMode: null }, [], page, pages, zOrder, context);
+      collectCrossSpreadLeaves(entry, { opacity: 100, blendMode: null }, [], page, pages, context);
     }
   }
   return spreadInfo;
 }
 
-function collectCrossSpreadLeaves(node, compositing, groupStack, assignedPage, pages, zBase, context) {
+function collectCrossSpreadLeaves(node, compositing, groupStack, assignedPage, pages, context) {
   if (!node || !node.reversible || GRAPHIC_TAGS.has(node.tag)) return;
   const nonGraphicChildren = node.children.filter((child) => !GRAPHIC_TAGS.has(child.tag));
   if (node.tag === 'Group' || nonGraphicChildren.length > 0) {
@@ -401,7 +419,7 @@ function collectCrossSpreadLeaves(node, compositing, groupStack, assignedPage, p
       ? [...groupStack, { id: node.id, opacity: hasOp ? rawOp : 100, blendMode: blend }]
       : groupStack;
     for (let i = 0; i < node.children.length; i += 1) {
-      collectCrossSpreadLeaves(node.children[i], nextComp, nextStack, assignedPage, pages, zBase, context);
+      collectCrossSpreadLeaves(node.children[i], nextComp, nextStack, assignedPage, pages, context);
     }
     return;
   }
@@ -411,7 +429,8 @@ function collectCrossSpreadLeaves(node, compositing, groupStack, assignedPage, p
     if (boundsOverlapPageInterior(node.spreadBounds, otherPage.spreadRect)) {
       otherPage.crossSpreadEntries.push({
         entry: node,
-        zIndex: zBase,
+        zIndex: node.spreadZOrder,
+        spreadZOrder: node.spreadZOrder,
         compositing,
         groupMeta: groupStack,
       });
