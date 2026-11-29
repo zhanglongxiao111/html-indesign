@@ -1,6 +1,11 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const path = require('node:path');
+const { spawnSync } = require('node:child_process');
 const { diffSnapshots } = require('../../src/adapters/idml/audit/snapshot-diff');
+
+const REPO_ROOT = path.resolve(__dirname, '..', '..');
+const AUDIT_SCRIPT = path.join(REPO_ROOT, 'scripts', 'audit-idml-snapshot-diff.js');
 
 function snapshot(overrides = {}) {
   return {
@@ -85,4 +90,17 @@ test('fonts missing on the golden machine are tolerated and counted', () => {
   assert.equal(report.ok, true);
   assert.equal(report.summary.toleratedMissingFonts, 2);
   assert.equal(diffSnapshots(expected, actual, { missingFontTolerance: false }).ok, false);
+});
+
+test('audit-idml-snapshot-diff invalid-input 必须 fail', () => {
+  assert.throws(() => diffSnapshots(null, {}), (error) => error && error.code === 'INVALID_INPUT');
+  assert.throws(() => diffSnapshots({}, 'invalid'), (error) => error && error.code === 'INVALID_INPUT');
+  const missingArgs = spawnSync(process.execPath, [AUDIT_SCRIPT], { cwd: REPO_ROOT, encoding: 'utf8' });
+  assert.notEqual(missingArgs.status, 0);
+  const badPath = spawnSync(
+    process.execPath,
+    [AUDIT_SCRIPT, '--expected', 'nonexistent-expected.json', '--actual', 'nonexistent-actual.json'],
+    { cwd: REPO_ROOT, encoding: 'utf8' },
+  );
+  assert.notEqual(badPath.status, 0);
 });

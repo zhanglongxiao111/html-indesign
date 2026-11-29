@@ -690,3 +690,7 @@ HTML -> InDesign -> HTML
 5. 母版和页面结构模板增强。
 
 高级 InDesign 原生能力应后移。先建立标签协议和反向骨架，再逐项补齐高级能力。
+
+## 11. 无 InDesign 的 IDML 观察预览路径
+
+当运行环境没有 Adobe InDesign 与浏览器（例如服务端 Linux Docker 对 `.idml` 现场生成在线翻页预览）时，可通过纯 Node 的 `src/adapters/idml/` 读取器生成与 JSX 快照同形的 `reverse-snapshot`，直接进入 `reverseSnapshotToSemanticModel({ mode: 'observation' })` 与 `src/writers/html/idml-preview-writer.js`，输出按页拆分的固定版式 HTML 片段、共享 `styles.css` 与 `manifest.json`。该路径的 CLI 参数、退出码、可替换图框占位、安全与确定性契约见 `docs/规范/IDML_PREVIEW_CONTRACT.md`。

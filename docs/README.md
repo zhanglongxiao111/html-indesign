@@ -24,6 +24,7 @@
 | `规范/SEMANTIC_PROTOCOL.md` | 固定语义 HTML 协议 |
 | `规范/LABEL_PROTOCOL.md` | HTML 与 InDesign 双向标签协议 |
 | `规范/REVERSE_EXPORT.md` | InDesign 反向导出和语义化迁移规范 |
+| `规范/IDML_PREVIEW_CONTRACT.md` | 无 InDesign/无浏览器的 `.idml` → 固定版式预览 HTML 契约（issue #42） |
 | `规范/SEMANTIC_RECONSTRUCTION.md` | 语义重建层、算法边界、报告和候选算法 |
 | `规范/SEMANTIC_OBJECT_GRAPH.md` | 语义重建第一阶段页面对象图证据层规范 |
 | `规范/FONT_POLICY.md` | 项目公共字体库、字体 token、映射和预检规范 |

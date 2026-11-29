@@ -40,6 +40,7 @@ test('npm package ships only runtime plugin files and keeps workspace artifacts 
     'docs/规范/SEMANTIC_PROTOCOL.md',
     'docs/规范/LABEL_PROTOCOL.md',
     'docs/规范/REVERSE_EXPORT.md',
+    'docs/规范/IDML_PREVIEW_CONTRACT.md',
     'docs/规范/FONT_POLICY.md',
     'docs/规范/AGENT_HTML_AUTHORING_GUIDE.md',
   ]);

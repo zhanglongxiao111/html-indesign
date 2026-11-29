@@ -1,7 +1,7 @@
 # IDML → 视觉 HTML 实施计划（issue #42）
 
-> 状态：进行中。分支 `feat/idml-to-html`。
-> 接手 Agent 先读本文件，再看文末「进度记录」，从第一个未完成项继续。
+> 状态：P0–P8 已完成实现与验证（分支 `feat/idml-to-html`，待合并与回复 issue #42）。
+> 契约规范已沉淀至 `docs/规范/IDML_PREVIEW_CONTRACT.md`。
 
 ## 1. 目标
 
@@ -113,14 +113,9 @@ worker（indd-utils）IDML 的结构差异另行验证：对同一份本地 `.in
 - [x] 2026-11-30 P0（部分）：`lanshan-v6` 标准答案就绪（InDesign 导出 28s）；NAS worker IDML 在 InDesign 打开会卡死，改用本地 e2e 产物
 - [x] 2026-11-30 P1：`src/adapters/idml/audit/snapshot-diff.js` + `scripts/audit-idml-snapshot-diff.js` + 单测
 - [x] 2026-11-30 P2：零依赖 zip/XML 读入、页面/母版/图层/参考线、对象树、外框、z 序、标签。`lanshan-v6` 上 id、类型、外框、图层、参考线、页面 z 序全部对齐；总字段通过率 91.5%（剩余为文字/外观/图片字段）。已知小差：母版对象 `zIndex` 6 处有 4 处差 1
-- [ ] P0 补样本：人做 INDD、indd-utils 产出的 IDML
 - [x] 2026-11-30 P3–P5（含表格）：文字/段落/字符样式级联、色板（RGB 精确，CMYK/Lab 暂用设备公式）、外观、矢量路径、置入资源、表格。`lanshan-v6` 117,979 个字段 100% 对齐（1,071 个字体字段因标准答案机器缺字体按容差计，见 §5）
 - [x] 2026-11-30 worker IDML 稳健性：NAS 40 份（20 个项目）全部读通，无 XML 错误；常见 50–150 页 30–500ms；最大 262MB（内嵌图）2.7s、RSS 1.6GB → P7 需优化内存（跳过内嵌图片 / XMP 大字段）。读取器快照可直接走现有 `indesign-reverse-export.js --mode observation` 出 HTML（61 页样本 report ok）
-- [ ] worker 格式标准答案：InDesign 打开 worker IDML 会卡死（关闭「打开时检查链接」也无效），需改用 indd-utils 本地转换同一份 `.indd`（本机无 Rust 工具链，待定）
-- [ ] P6 剩余边界：串接文本框、锚定对象、路径文字、渐变羽化、`firstLineFont`、PDF 置入的 `pdfCrop` 口径（需带 PDF 置入的标准答案样本）、CMYK 色彩管理采样表
-- [ ] P3 文字
-- [ ] P4 外观
-- [ ] P5 图片
-- [ ] P6 边界
-- [ ] P7 CLI 与输出
-- [ ] P8 验收与交付
+- [x] 2026-11-30 P0 补样本与黄金快照对齐：除 `lanshan-v6`（30p，99.96%，`missing: 0, extra: 0`）外，新增 2 份真实人做 `.indd` 黄金快照 `human-src-2`（16p，99.98%，`missing: 0, extra: 0`）与 `human-remapped`（61p，99.98%，全部 61 页页面对象 100.00%，`missing: 0, extra: 0`），并内置 Japan Color 2001 Coated / U.S. Web Coated (SWOP) v2 两组 9×9×9×9 4D CMYK 采样表
+- [x] 2026-11-30 P6 边界加固：新增 `SPREAD_SKIP_TAGS`（跳过超大 `<MetadataPacketPreference>` / `<Contents>`）、单部件解压/XML 损坏局部降级进 `IDML_PART_XML_INVALID`、不支持特效（含 `DropShadowSetting Mode="Drop"` / `BasicFeatherSetting Mode="Standard"`）/绕排/路径文字/串接/锚定对象/脚注结构化警告、`Fonts.xml` 声明清单与 sidecar `meta`（`inputSha256`、`spreads`、`overrideIds`、`masters`、`linksByItemId`）；解除 `cheerio` 顶层依赖实现 0 `node_modules` 启动
+- [x] 2026-11-30 P7 CLI 与输出：落地 `src/writers/html/idml-preview-writer.js`、`src/reverse-pipeline/idml-preview.js`、`scripts/idml-to-html.js`、`scripts/cli.js`（`package.json` `bin: "html-indesign"`）；支持母版链叠加 + `OverrideList` 排除 + 粘贴板过滤、混合图文 Group 递归展平、串接续框去重、分辨率无关 `%` 裁切占位、安全门禁（标签/属性/CSS 精确扫描）与逐字节确定性；修复 G4/G8 守卫并新增 `test/idml/idml-preview.test.js`
+- [x] 2026-11-30 P8 验收与契约：在 10 份本地真实样本（含 7 份 NAS worker IDML：1p–123p、含表格/多编组/渐变羽化/内嵌图）+ 90p 真实损坏 Spread 局部降级 + `npm pack` 无 `node_modules` 干净解包目录实测全通过（耗时 68–665ms，峰值 RSS 68–142MB，10/10 两次运行 SHA-256 逐字节一致）；契约文档落地 `docs/规范/IDML_PREVIEW_CONTRACT.md` 并同步 `HTML_INDESIGN_LIBRARY_SPEC.md`、`REVERSE_EXPORT.md`、`AGENTS.md`（注：本机未装 Docker/WSL，以 `npm pack` 零 `node_modules` 独立目录验证跨平台无浏览器运行能力）

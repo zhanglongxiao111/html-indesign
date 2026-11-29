@@ -143,6 +143,7 @@ Semantic Model -> Instruction Compiler -> InDesign Build Instructions -> InDesig
 ```text
 Paged HTML -> HTML Adapter -> Semantic Model -> InDesign Writer -> InDesign Build Instructions -> InDesign Executor
 InDesign Snapshot -> InDesign Adapter -> Semantic Model -> Semantic Reconstruction -> HTML Writer -> Fixed Semantic HTML / Author Package
+IDML Archive -> IDML Adapter -> InDesign Snapshot Normalizer (observation) -> Semantic Model -> IDML Preview HTML Writer -> Fixed-layout Preview Package
 ```
 
 `Build Instructions` 只是 InDesign 执行器消费的命令格式，不是长期事实模型。反向导出、回环校验、模板/母版保真都必须以 `Semantic Model` 和标签协议为依据。
@@ -180,6 +181,7 @@ PPTX Adapter -> Semantic Model -> HTML/InDesign/PPTX Writers
 | HTML Adapter | 加载 HTML，等待资源，读取浏览器布局，抽取 `data-id-*`、CSS、资源 | `src/adapters/html/*` |
 | Semantic Model | 保存双向共享事实：页面、母版、样式、图层、对象、资源、标签、网格 | `src/semantic-model/*` |
 | InDesign Adapter / Writer | 从 InDesign 标签和对象生成模型；把模型转为执行指令和标签 | `src/adapters/indesign/*`、`src/writers/indesign/*` |
+| IDML Adapter | 纯 Node 零依赖读取 `.idml` 到同形 reverse-snapshot 与 sidecar 元数据，支撑无 InDesign 预览路径 | `src/adapters/idml/*` |
 | HTML to InDesign Pipeline | 串接 HTML snapshot、语义模型归一化、样式合成和 InDesign writer，生成可执行 instructions | `src/indesign-pipeline/*`、`src/style-synthesis/*` |
 | Semantic Reconstruction | 从观察模型重建可编辑作者语义模型，输出证据、置信度和 unresolved 报告 | `src/semantic-reconstruction/*` |
 | HTML Writer | 从模型生成固定语义 HTML 或 observation HTML | `src/writers/html/*` |

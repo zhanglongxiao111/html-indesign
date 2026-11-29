@@ -68,6 +68,7 @@
 | 路径 | 作用 |
 | ---- | ---- |
 | `src/adapters/html/` | HTML 适配器：浏览器快照、样式/资源读取、HTML snapshot 到语义模型归一化 |
+| `src/adapters/idml/` | IDML 适配器：纯 Node 零依赖读取 `.idml` 到同形 reverse-snapshot 与快照对比审计；不得直接写 HTML |
 | `src/writers/indesign/` | InDesign 写出器：语义模型到构建指令和 instructions 校验；不得反向读取 HTML adapter |
 | `src/adapters/indesign/` | InDesign 适配器：反向 snapshot 读取、标签白名单、历史 blueprint 迁移 |
 | `src/writers/html/` | HTML 写出器：语义模型到固定语义 HTML、视觉 HTML、作者包和审核报告 |
@@ -98,6 +99,7 @@
 ```text
 HTML -> src/adapters/html -> src/semantic-model -> src/writers/indesign -> InDesign instructions / executor
 InDesign snapshot -> src/adapters/indesign -> src/semantic-model -> src/semantic-reconstruction -> src/writers/html -> fixed semantic HTML / author package
+IDML -> src/adapters/idml -> src/adapters/indesign (observation) -> src/semantic-model -> src/writers/html/idml-preview-writer -> fixed-layout preview HTML
 PPTX -> src/adapters/pptx contracts / capabilities -> src/semantic-model（预留，不做 HTML/InDesign 与 PPTX 直接互转）
 ```
 
@@ -145,6 +147,7 @@ IDML 读取外部参考项目位于 `D:\AI\参考项目\html-indesign-idml\`（I
 | `docs/规范/LABEL_PROTOCOL.md` | 固定文档 | HTML `data-id-*` 与 InDesign `html_indesign` 标签协议 |
 | `docs/规范/PROTOCOL_FIELD_REGISTRY.md` | 生成文档 | 当前协议字段、生命周期和格式能力矩阵，由 `src/protocol/` 生成 |
 | `docs/规范/REVERSE_EXPORT.md` | 固定文档 | InDesign 反向导出、观察模式和语义化迁移规范 |
+| `docs/规范/IDML_PREVIEW_CONTRACT.md` | 固定文档 | 无 InDesign/无浏览器的 `.idml` → 固定版式预览 HTML 契约（issue #42） |
 | `docs/规范/SEMANTIC_RECONSTRUCTION.md` | 固定文档 | 语义重建层、算法边界、报告和候选算法 |
 | `docs/规范/SEMANTIC_OBJECT_GRAPH.md` | 固定文档 | 语义重建第一阶段页面对象图证据层规范 |
 | `docs/规范/FONT_POLICY.md` | 固定文档 | 项目公共字体库、字体 token、字体映射和预检规范 |
@@ -200,6 +203,8 @@ IDML 读取外部参考项目位于 `D:\AI\参考项目\html-indesign-idml\`（I
 | 初始化项目语义库 | `npm run preset:init -- -- --package <deck.config.json>` |
 | 源码回环 diff | `npm run audit:roundtrip -- -- --source <source-author-root> --reverse <reverse-author-root> [--strict]` |
 | 反向结构快照对比 | `npm run audit:reverse-snapshot -- -- --expected <original-reverse-snapshot.json> --actual <roundtrip-reverse-snapshot.json> [--out <report.json>]` |
+| IDML 快照逐字段对比 | `npm run audit:idml-snapshot-diff -- -- --expected <golden-snapshot.json> --actual <idml-snapshot.json> [--out <report.json>]` |
+| IDML 转视觉预览 HTML | `npm run idml:to-html -- -- --input <file.idml> --out <dir>`（或 `html-indesign idml-to-html --input <file.idml> --out <dir>`） |
 | 有效 diff 门禁 | `npm run audit:effective-diff -- -- --expected <original-reverse-snapshot.json> --actual <roundtrip-reverse-snapshot.json> [--baseline <effective-diff-report.json>] [--stability-audit <reverse-snapshot-audit.json>] [--out <report.json>]` |
 | 规范母版家具指标 | `npm run audit:parent-furniture -- -- --source <original-reverse-snapshot.json> --actual <roundtrip-reverse-snapshot.json> [--second-pass <second-pass-reverse-snapshot.json>] [--out <report.json>]` |
 | 反向作者包视觉几何对照 | `npm run audit:reverse-visual -- -- --reverse-html <reverse-html-dir> [--out <report.json>]` |

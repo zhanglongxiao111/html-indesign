@@ -1,0 +1,474 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const zlib = require('node:zlib');
+const { spawnSync } = require('node:child_process');
+
+const { convertIdmlToPreviewHtml } = require('../../src/reverse-pipeline/idml-preview');
+const { assertSafePreviewOutput } = require('../../src/writers/html/idml-preview-writer');
+
+const REPO_ROOT = path.resolve(__dirname, '..', '..');
+const CLI_SCRIPT = path.join(REPO_ROOT, 'scripts', 'cli.js');
+const DIRECT_SCRIPT = path.join(REPO_ROOT, 'scripts', 'idml-to-html.js');
+
+function buildZip(files) {
+  const locals = [];
+  const centrals = [];
+  let offset = 0;
+  for (const file of files) {
+    const raw = Buffer.isBuffer(file.data) ? file.data : Buffer.from(String(file.data), 'utf8');
+    const method = file.method === 0 ? 0 : 8;
+    const body = method === 8 ? zlib.deflateRawSync(raw) : raw;
+    const name = Buffer.from(file.name, 'utf8');
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(method, 8);
+    local.writeUInt32LE(body.length, 18);
+    local.writeUInt32LE(raw.length, 22);
+    local.writeUInt16LE(name.length, 26);
+    locals.push(local, name, body);
+    const central = Buffer.alloc(46);
+    central.writeUInt32LE(0x02014b50, 0);
+    central.writeUInt16LE(method, 10);
+    central.writeUInt32LE(body.length, 20);
+    central.writeUInt32LE(raw.length, 24);
+    central.writeUInt16LE(name.length, 28);
+    central.writeUInt32LE(offset, 42);
+    centrals.push(central, name);
+    offset += local.length + name.length + body.length;
+  }
+  const centralBuffer = Buffer.concat(centrals);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(files.length, 8);
+  eocd.writeUInt16LE(files.length, 10);
+  eocd.writeUInt32LE(centralBuffer.length, 12);
+  eocd.writeUInt32LE(offset, 16);
+  return Buffer.concat([...locals, centralBuffer, eocd]);
+}
+
+function rectPath(x0, y0, x1, y1) {
+  return [
+    '<Properties><PathGeometry><GeometryPathType PathOpen="false"><PathPointArray>',
+    `<PathPointType Anchor="${x0} ${y0}" LeftDirection="${x0} ${y0}" RightDirection="${x0} ${y0}"/>`,
+    `<PathPointType Anchor="${x0} ${y1}" LeftDirection="${x0} ${y1}" RightDirection="${x0} ${y1}"/>`,
+    `<PathPointType Anchor="${x1} ${y1}" LeftDirection="${x1} ${y1}" RightDirection="${x1} ${y1}"/>`,
+    `<PathPointType Anchor="${x1} ${y0}" LeftDirection="${x1} ${y0}" RightDirection="${x1} ${y0}"/>`,
+    '</PathPointArray></GeometryPathType></PathGeometry></Properties>',
+  ].join('');
+}
+
+function makeRichSyntheticIdml({
+  includeWarnings = false,
+  brokenSecondSpread = false,
+  xssPayload = false,
+} = {}) {
+  const headlineText = xssPayload
+    ? '建筑方案 &lt;script&gt;alert(1)&lt;/script&gt; one = 2 onload=x'
+    : '建筑方案汇报 · 总体规划 one = 2';
+  const uncUri = 'file://fileserver.internal/nonexistent-drive/项目A/render%2001.jpg';
+  const fontsXml = [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<idPkg:Fonts xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">',
+    '  <FontFamily Self="di1" Name="微软雅黑"><Font Self="di1f1" FontFamily="微软雅黑" FontStyleName="Regular"/></FontFamily>',
+    includeWarnings
+      ? '  <FontFamily Self="di2" Name="CustomBrandFont"><Font Self="di2f1" FontFamily="CustomBrandFont" FontStyleName="Regular"/></FontFamily>'
+      : '',
+    '</idPkg:Fonts>',
+  ].join('\n');
+
+  const graphicXml = [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<idPkg:Graphic xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">',
+    '  <Color Self="Color/Black" Model="Process" Space="RGB" ColorValue="0 0 0"/>',
+    '  <Color Self="Color/Brand" Model="Process" Space="RGB" ColorValue="20 50 74"/>',
+    '</idPkg:Graphic>',
+  ].join('\n');
+
+  const stylesXml = [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<idPkg:Styles xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">',
+    '  <RootParagraphStyleGroup Self="rps">',
+    '    <ParagraphStyle Self="ParagraphStyle/Body" Name="Body" PointSize="18" FillColor="Color/Brand">',
+    '      <Properties><AppliedFont type="string">微软雅黑</AppliedFont></Properties>',
+    '    </ParagraphStyle>',
+    '  </RootParagraphStyleGroup>',
+    '  <RootCharacterStyleGroup Self="rcs">',
+    '    <CharacterStyle Self="CharacterStyle/$ID/[No character style]" Name="$ID/[No character style]"/>',
+    '  </RootCharacterStyleGroup>',
+    '  <RootObjectStyleGroup Self="ros">',
+    '    <ObjectStyle Self="ObjectStyle/$ID/[None]" Name="$ID/[None]"/>',
+    '  </RootObjectStyleGroup>',
+    '</idPkg:Styles>',
+  ].join('\n');
+
+  // 母版：页内页脚 u100、可被覆盖标题 u101、粘贴板外便签 u102（应被过滤）
+  const masterSpreadXml = [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<idPkg:MasterSpread xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">',
+    '  <MasterSpread Self="ub6" Name="A-母版" ItemTransform="1 0 0 1 0 0">',
+    '    <Page Self="ub7" Name="A" GeometricBounds="0 0 600 800" ItemTransform="1 0 0 1 0 0"/>',
+    '    <TextFrame Self="u100" ParentStory="um1" ItemLayer="ul1" ItemTransform="1 0 0 1 0 0">',
+    `      ${rectPath(40, 560, 300, 585)}`,
+    '    </TextFrame>',
+    '    <TextFrame Self="u101" ParentStory="um2" ItemLayer="ul1" ItemTransform="1 0 0 1 0 0">',
+    `      ${rectPath(40, 20, 300, 50)}`,
+    '    </TextFrame>',
+    '    <TextFrame Self="u102" ParentStory="um3" ItemLayer="ul1" ItemTransform="1 0 0 1 0 0">',
+    `      ${rectPath(900, 20, 1100, 80)}`,
+    '    </TextFrame>',
+    '  </MasterSpread>',
+    '</idPkg:MasterSpread>',
+  ].join('\n');
+
+  // 第 1 跨页（含第 1 页与第 2 页对页）：
+  // - 第 1 页：应用母版 ub6 且覆盖 u101 -> u201；含编组 u210（内含文本框 u211 与裁切图框 u212）；含表格 u220
+  // - 第 2 页：若 includeWarnings，含未映射字体、缺失字体、DropShadow 特效、串接续框
+  const spread1Xml = [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<idPkg:Spread xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">',
+    '  <Spread Self="us1" ItemTransform="1 0 0 1 0 0">',
+    '    <Page Self="up1" Name="I" AppliedMaster="ub6" OverrideList="u101 u201" GeometricBounds="0 0 600 800" ItemTransform="1 0 0 1 0 0"/>',
+    '    <Page Self="up2" Name="II" AppliedMaster="ub6" GeometricBounds="0 0 600 800" ItemTransform="1 0 0 1 800 0"/>',
+    '    <TextFrame Self="u201" ParentStory="us_title" ItemLayer="ul1" ItemTransform="1 0 0 1 0 0">',
+    `      ${rectPath(40, 20, 500, 70)}`,
+    '    </TextFrame>',
+    '    <Group Self="u210" ItemLayer="ul1" ItemTransform="1 0 0 1 0 0">',
+    '      <Rectangle Self="u212" ItemLayer="ul1" ItemTransform="1 0 0 1 0 0">',
+    `        ${rectPath(40, 100, 440, 300)}`,
+    // 图片原始外框宽 800、高 400，平移到 ( -100, 50 ) 相对 (40, 100) 的图框：
+    // contentBounds = x: -60, y: 50, w: 600, h: 300 => leftPct = (-60-40)/400 = -25%, topPct = (50-100)/200 = -25%, widthPct = 150%, heightPct = 150%
+    '        <Image Self="u213" ImageTypeName="$ID/JPEG" ItemTransform="1 0 0 1 -60 50">',
+    '          <Properties><GraphicBounds Left="0" Top="0" Right="600" Bottom="300"/></Properties>',
+    `          <Link Self="u214" LinkResourceURI="${uncUri}" StoredState="Normal"/>`,
+    '        </Image>',
+    '      </Rectangle>',
+    '      <TextFrame Self="u211" ParentStory="us_caption" ItemLayer="ul1" ItemTransform="1 0 0 1 0 0">',
+    `        ${rectPath(40, 310, 440, 350)}`,
+    '      </TextFrame>',
+    '    </Group>',
+    '    <TextFrame Self="u220" ParentStory="us_table" ItemLayer="ul1" ItemTransform="1 0 0 1 0 0">',
+    `      ${rectPath(460, 100, 760, 260)}`,
+    '    </TextFrame>',
+    // 第 2 页内容（x 位于 800..1600）
+    `    <TextFrame Self="u230" ParentStory="us_p2"${includeWarnings ? ' NextTextFrame="u231"' : ''} ItemLayer="ul1" ItemTransform="1 0 0 1 800 0">`,
+    `      ${rectPath(40, 40, 400, 120)}`,
+    includeWarnings
+      ? '      <TransparencySetting><DropShadowSetting Mode="Drop"/></TransparencySetting>'
+      : '',
+    '    </TextFrame>',
+    includeWarnings
+      ? [
+        '    <TextFrame Self="u231" ParentStory="us_p2" PreviousTextFrame="u230" ItemLayer="ul1" ItemTransform="1 0 0 1 800 0">',
+        `      ${rectPath(40, 150, 400, 230)}`,
+        '    </TextFrame>',
+      ].join('\n')
+      : '',
+    '  </Spread>',
+    '</idPkg:Spread>',
+  ].join('\n');
+
+  const spread2Xml = brokenSecondSpread
+    ? '<idPkg:Spread><Spread Self="us2"><Page Self="up3" Broken'
+    : [
+      '<?xml version="1.0" encoding="UTF-8"?>',
+      '<idPkg:Spread xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">',
+      '  <Spread Self="us2" ItemTransform="1 0 0 1 0 0">',
+      '    <Page Self="up3" Name="3" GeometricBounds="0 0 600 800" ItemTransform="1 0 0 1 0 0"/>',
+      '  </Spread>',
+      '</idPkg:Spread>',
+    ].join('\n');
+
+  const story = (self, content, extraAttrs = '', fontOverride = null) => [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<idPkg:Story xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">',
+    `  <Story Self="${self}">`,
+    '    <ParagraphStyleRange AppliedParagraphStyle="ParagraphStyle/Body">',
+    `      <CharacterStyleRange AppliedCharacterStyle="CharacterStyle/$ID/[No character style]"${extraAttrs}>`,
+    fontOverride ? `        <Properties><AppliedFont type="string">${fontOverride}</AppliedFont></Properties>` : '',
+    `        <Content>${content}</Content>`,
+    '      </CharacterStyleRange>',
+    '    </ParagraphStyleRange>',
+    '  </Story>',
+    '</idPkg:Story>',
+  ].join('\n');
+
+  const tableStoryXml = [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<idPkg:Story xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">',
+    '  <Story Self="us_table">',
+    '    <ParagraphStyleRange AppliedParagraphStyle="ParagraphStyle/Body">',
+    '      <CharacterStyleRange AppliedCharacterStyle="CharacterStyle/$ID/[No character style]">',
+    '        <Table Self="ut1" BodyRowCount="1" ColumnCount="2" HeaderRowCount="0" FooterRowCount="0">',
+    '          <Row Self="ut1r0" SingleRowHeight="32"/>',
+    '          <Column Self="ut1c0" SingleColumnWidth="140"/>',
+    '          <Column Self="ut1c1" SingleColumnWidth="140"/>',
+    '          <Cell Self="ut1_0_0" Name="0:0" RowSpan="1" ColumnSpan="1"><ParagraphStyleRange AppliedParagraphStyle="ParagraphStyle/Body"><CharacterStyleRange><Content>指标</Content></CharacterStyleRange></ParagraphStyleRange></Cell>',
+    '          <Cell Self="ut1_1_0" Name="1:0" RowSpan="1" ColumnSpan="1"><ParagraphStyleRange AppliedParagraphStyle="ParagraphStyle/Body"><CharacterStyleRange><Content>12000㎡</Content></CharacterStyleRange></ParagraphStyleRange></Cell>',
+    '        </Table>',
+    '      </CharacterStyleRange>',
+    '    </ParagraphStyleRange>',
+    '  </Story>',
+    '</idPkg:Story>',
+  ].join('\n');
+
+  const preferencesXml = [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<idPkg:Preferences xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">',
+    '  <TextFramePreference TextColumnCount="1"/>',
+    '</idPkg:Preferences>',
+  ].join('\n');
+
+  const designmapXml = [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<Document xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging" Self="d" Name="demo.indd">',
+    '  <Layer Self="ul1" Name="图层 1" Visible="true" Printable="true"/>',
+    '  <idPkg:Fonts src="Resources/Fonts.xml"/>',
+    '  <idPkg:Graphic src="Resources/Graphic.xml"/>',
+    '  <idPkg:Styles src="Resources/Styles.xml"/>',
+    '  <idPkg:Preferences src="Resources/Preferences.xml"/>',
+    '  <idPkg:MasterSpread src="MasterSpreads/MasterSpread_ub6.xml"/>',
+    '  <idPkg:Spread src="Spreads/Spread_us1.xml"/>',
+    '  <idPkg:Spread src="Spreads/Spread_us2.xml"/>',
+    '  <idPkg:Story src="Stories/Story_um1.xml"/>',
+    '  <idPkg:Story src="Stories/Story_um2.xml"/>',
+    '  <idPkg:Story src="Stories/Story_um3.xml"/>',
+    '  <idPkg:Story src="Stories/Story_us_title.xml"/>',
+    '  <idPkg:Story src="Stories/Story_us_caption.xml"/>',
+    '  <idPkg:Story src="Stories/Story_us_table.xml"/>',
+    '  <idPkg:Story src="Stories/Story_us_p2.xml"/>',
+    '</Document>',
+  ].join('\n');
+
+  return buildZip([
+    { name: 'mimetype', data: 'application/vnd.adobe.indesign-idml-package', method: 0 },
+    { name: 'designmap.xml', data: designmapXml },
+    { name: 'Resources/Fonts.xml', data: fontsXml },
+    { name: 'Resources/Graphic.xml', data: graphicXml },
+    { name: 'Resources/Styles.xml', data: stylesXml },
+    { name: 'Resources/Preferences.xml', data: preferencesXml },
+    { name: 'MasterSpreads/MasterSpread_ub6.xml', data: masterSpreadXml },
+    { name: 'Spreads/Spread_us1.xml', data: spread1Xml },
+    { name: 'Spreads/Spread_us2.xml', data: spread2Xml },
+    { name: 'Stories/Story_um1.xml', data: story('um1', 'SA Architects · 页脚') },
+    { name: 'Stories/Story_um2.xml', data: story('um2', '母版默认标题（被第1页覆盖）') },
+    { name: 'Stories/Story_um3.xml', data: story('um3', '母版粘贴板备注（不应渲染）') },
+    { name: 'Stories/Story_us_title.xml', data: story('us_title', headlineText) },
+    { name: 'Stories/Story_us_caption.xml', data: story('us_caption', '组内图片说明') },
+    { name: 'Stories/Story_us_table.xml', data: tableStoryXml },
+    {
+      name: 'Stories/Story_us_p2.xml',
+      data: includeWarnings
+        ? story('us_p2', '第二页串接文字', '', 'CustomBrandFont')
+        : story('us_p2', '第二页正文'),
+    },
+  ]);
+}
+
+function sha256File(filePath) {
+  return crypto.createHash('sha256').update(fs.readFileSync(filePath)).digest('hex');
+}
+
+function withTempDir(fn) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'html-indesign-idml-preview-'));
+  try {
+    return fn(dir);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test('convertIdmlToPreviewHtml renders spreads, masters, overrides, flattened groups, tables, relative crop and verbatim LinkResourceURI', () => {
+  withTempDir((tmp) => {
+    const outDir = path.join(tmp, 'out');
+    const result = convertIdmlToPreviewHtml({
+      inputBuffer: makeRichSyntheticIdml(),
+      outDir,
+      converterVersion: '0.2.17',
+    });
+
+    assert.equal(result.ok, true);
+    assert.equal(result.status, 'ok');
+    assert.equal(result.exitCode, 0);
+    assert.equal(result.counts.pages, 3);
+    assert.equal(result.counts.spreads, 2);
+    assert.equal(result.counts.assetSlots, 1);
+
+    const manifest = JSON.parse(fs.readFileSync(path.join(outDir, 'manifest.json'), 'utf8'));
+    assert.equal(manifest.schemaVersion, 1);
+    assert.equal(manifest.converterVersion, '0.2.17');
+    assert.equal(manifest.status, 'ok');
+    assert.deepEqual(manifest.spreads.map((s) => s.pageNos), [[1, 2], [3]]);
+    assert.deepEqual(manifest.pages.map((p) => ({ pageNo: p.pageNo, pageLabel: p.pageLabel })), [
+      { pageNo: 1, pageLabel: 'I' },
+      { pageNo: 2, pageLabel: 'II' },
+      { pageNo: 3, pageLabel: '3' },
+    ]);
+
+    // 验证分辨率无关的相对裁切比例与原样 UNC 链接（无外链文件访问）
+    const slot = manifest.assetSlots[0];
+    assert.equal(slot.slotId, 'p1-s1');
+    assert.equal(slot.pageNo, 1);
+    assert.equal(slot.linkResourceUri, 'file://fileserver.internal/nonexistent-drive/项目A/render%2001.jpg');
+    assert.equal(slot.fileName, 'render 01.jpg');
+    assert.deepEqual(slot.placementPct, { leftPct: -25, topPct: -25, widthPct: 150, heightPct: 150 });
+    assert.deepEqual(slot.crop, { leftPct: 16.6667, topPct: 16.6667, widthPct: 66.6667, heightPct: 66.6667 });
+
+    const page1 = fs.readFileSync(path.join(outDir, 'pages', '1.html'), 'utf8');
+    // 母版页脚 u100 出现且带 data-source="master"
+    assert.match(page1, /data-source="master"/);
+    assert.match(page1, /SA Architects · 页脚/);
+    // 被 OverrideList 覆盖的母版标题 u101 不应出现；页面覆盖副本 u201 应出现
+    assert.doesNotMatch(page1, /母版默认标题（被第1页覆盖）/);
+    assert.match(page1, /建筑方案汇报 · 总体规划 one = 2/);
+    // 母版粘贴板外对象 u102 不应出现
+    assert.doesNotMatch(page1, /母版粘贴板备注/);
+    // Group 展平后的文字与图框占位都应出现，且 img src 留空
+    assert.match(page1, /组内图片说明/);
+    assert.match(page1, /<img class="id-asset-slot-img" src="" /);
+    assert.match(page1, /left:-25%;top:-25%;width:150%;height:150%/);
+    // 原生表格出现
+    assert.match(page1, /<table /);
+    assert.match(page1, /12000㎡/);
+
+    // 第 2 页未覆盖母版标题 u101，应从母版继承呈现
+    const page2 = fs.readFileSync(path.join(outDir, 'pages', '2.html'), 'utf8');
+    assert.match(page2, /母版默认标题（被第1页覆盖）/);
+  });
+});
+
+test('partial failure (broken XML spread + unsupported effect + unmapped font + threaded continuation) exits 2 and writes healthy pages', () => {
+  withTempDir((tmp) => {
+    const idmlPath = path.join(tmp, 'partial.idml');
+    const outDir = path.join(tmp, 'out');
+    fs.writeFileSync(idmlPath, makeRichSyntheticIdml({ includeWarnings: true, brokenSecondSpread: true }));
+
+    const proc = spawnSync(process.execPath, [CLI_SCRIPT, 'idml-to-html', '--input', idmlPath, '--out', outDir], {
+      cwd: REPO_ROOT,
+      encoding: 'utf8',
+    });
+    assert.equal(proc.status, 2);
+    const payload = JSON.parse(proc.stdout);
+    assert.equal(payload.ok, true);
+    assert.equal(payload.status, 'partial');
+    assert.equal(payload.exitCode, 2);
+    assert.equal(payload.counts.pages, 2);
+
+    const warningCodes = payload.warnings.map((w) => w.code);
+    assert.ok(warningCodes.includes('IDML_PART_XML_INVALID'), `missing IDML_PART_XML_INVALID in ${warningCodes}`);
+    assert.ok(warningCodes.includes('IDML_EFFECT_UNSUPPORTED'), `missing IDML_EFFECT_UNSUPPORTED in ${warningCodes}`);
+    assert.ok(warningCodes.includes('IDML_FONT_UNMAPPED'), `missing IDML_FONT_UNMAPPED in ${warningCodes}`);
+    assert.ok(warningCodes.includes('IDML_THREADED_TEXT_APPROXIMATED'), `missing IDML_THREADED_TEXT_APPROXIMATED in ${warningCodes}`);
+
+    // 串接续框 u231 的文本必须被去重（第 2 页中「第二页串接文字」只能出现 1 次）
+    const page2 = fs.readFileSync(path.join(outDir, 'pages', '2.html'), 'utf8');
+    const matches = page2.match(/第二页串接文字/g) || [];
+    assert.equal(matches.length, 1);
+  });
+});
+
+test('fatal errors exit 1 with structured JSON on stdout', () => {
+  withTempDir((tmp) => {
+    const notZip = path.join(tmp, 'broken.idml');
+    fs.writeFileSync(notZip, 'this is not a zip file');
+    const outDir = path.join(tmp, 'out');
+
+    const badZip = spawnSync(process.execPath, [DIRECT_SCRIPT, '--input', notZip, '--out', outDir], {
+      cwd: REPO_ROOT,
+      encoding: 'utf8',
+    });
+    assert.equal(badZip.status, 1);
+    const badZipJson = JSON.parse(badZip.stdout);
+    assert.equal(badZipJson.ok, false);
+    assert.equal(badZipJson.status, 'error');
+    assert.equal(badZipJson.error.code, 'ZIP_NOT_FOUND');
+
+    const missing = spawnSync(process.execPath, [DIRECT_SCRIPT, '--input', path.join(tmp, 'missing.idml'), '--out', outDir], {
+      cwd: REPO_ROOT,
+      encoding: 'utf8',
+    });
+    assert.equal(missing.status, 1);
+    assert.equal(JSON.parse(missing.stdout).error.code, 'IDML_INPUT_NOT_FOUND');
+
+    const unknownCmd = spawnSync(process.execPath, [CLI_SCRIPT, 'unknown-subcmd'], {
+      cwd: REPO_ROOT,
+      encoding: 'utf8',
+    });
+    assert.equal(unknownCmd.status, 1);
+    assert.equal(JSON.parse(unknownCmd.stdout).error.code, 'UNKNOWN_COMMAND');
+  });
+});
+
+test('output is byte-for-byte deterministic across repeated runs and contains no wall-clock fields in manifest', () => {
+  withTempDir((tmp) => {
+    const idmlPath = path.join(tmp, 'det.idml');
+    fs.writeFileSync(idmlPath, makeRichSyntheticIdml({ includeWarnings: true }));
+    const outA = path.join(tmp, 'run-a');
+    const outB = path.join(tmp, 'run-b');
+
+    const a = convertIdmlToPreviewHtml({ inputPath: idmlPath, outDir: outA, converterVersion: '0.2.17' });
+    const b = convertIdmlToPreviewHtml({ inputPath: idmlPath, outDir: outB, converterVersion: '0.2.17' });
+    assert.equal(a.inputSha256, b.inputSha256);
+
+    for (const rel of ['manifest.json', 'styles.css', 'pages/1.html', 'pages/2.html', 'pages/3.html']) {
+      assert.equal(sha256File(path.join(outA, rel)), sha256File(path.join(outB, rel)), `mismatch on ${rel}`);
+    }
+    const manifestText = fs.readFileSync(path.join(outA, 'manifest.json'), 'utf8');
+    assert.doesNotMatch(manifestText, /durationMs|exportedAt|timestamp/);
+    assert.equal(manifestText.includes(outA), false);
+  });
+});
+
+test('security gate escapes XSS payloads in text and blocks unsafe HTML/CSS output', () => {
+  withTempDir((tmp) => {
+    const outDir = path.join(tmp, 'xss');
+    const res = convertIdmlToPreviewHtml({
+      inputBuffer: makeRichSyntheticIdml({ xssPayload: true }),
+      outDir,
+      converterVersion: '0.2.17',
+    });
+    assert.equal(res.ok, true);
+    const page1 = fs.readFileSync(path.join(outDir, 'pages', '1.html'), 'utf8');
+    assert.doesNotMatch(page1, /<script/i);
+    assert.match(page1, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
+  });
+
+  assert.throws(
+    () => assertSafePreviewOutput('', [{ pageNo: 1, html: '<section><script>alert(1)</script></section>' }]),
+    (err) => err && err.code === 'IDML_PREVIEW_UNSAFE_OUTPUT',
+  );
+  assert.throws(
+    () => assertSafePreviewOutput('', [{ pageNo: 1, html: '<section><p onclick="alert(1)">hi</p></section>' }]),
+    (err) => err && err.code === 'IDML_PREVIEW_UNSAFE_OUTPUT',
+  );
+  assert.throws(
+    () => assertSafePreviewOutput('', [{ pageNo: 1, html: '<section><img src="https://evil.example/x.png"></section>' }]),
+    (err) => err && err.code === 'IDML_PREVIEW_UNSAFE_OUTPUT',
+  );
+  assert.throws(
+    () => assertSafePreviewOutput('body { background: url(https://evil.example/a.png); }', [{ pageNo: 1, html: '<section></section>' }]),
+    (err) => err && err.code === 'IDML_PREVIEW_UNSAFE_OUTPUT',
+  );
+});
+
+test('idml-to-html CLI loads zero node_modules at runtime (Docker zero-browser guarantee)', () => {
+  withTempDir((tmp) => {
+    const idmlPath = path.join(tmp, 'zero.idml');
+    const outDir = path.join(tmp, 'out');
+    fs.writeFileSync(idmlPath, makeRichSyntheticIdml());
+    const probe = [
+      "const { runIdmlToHtmlCli } = require('./scripts/idml-to-html');",
+      `const code = runIdmlToHtmlCli(['--input', ${JSON.stringify(idmlPath)}, '--out', ${JSON.stringify(outDir)}]);`,
+      "const thirdParty = Object.keys(require.cache).filter((k) => k.includes('node_modules'));",
+      "process.stderr.write(JSON.stringify({ code, thirdParty }));",
+    ].join('\n');
+    const proc = spawnSync(process.execPath, ['-e', probe], { cwd: REPO_ROOT, encoding: 'utf8' });
+    assert.equal(proc.status, 0, proc.stderr);
+    const report = JSON.parse(proc.stderr);
+    assert.equal(report.code, 0);
+    assert.deepEqual(report.thirdParty, []);
+  });
+});
